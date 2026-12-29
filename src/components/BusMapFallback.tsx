@@ -403,10 +403,10 @@ export default function BusMapFallback({
       <div
         ref={containerRef}
         data-map-theme={theme}
-        className="h-full w-full"
+        className="relative z-0 h-full w-full"
         aria-label="Mapa 2D interativo do transporte coletivo de Feira de Santana"
       />
-      <div className="pointer-events-none fixed left-3 top-[120px] z-10 rounded-full border app-border app-glass px-2.5 py-1 text-[11px] font-semibold app-text-muted shadow-sm md:bottom-3 md:left-[432px] md:top-auto lg:left-[452px]">
+      <div className="pointer-events-none fixed left-3 top-[120px] z-[15] rounded-full border app-border app-glass px-2.5 py-1 text-[11px] font-semibold app-text-muted shadow-sm md:bottom-3 md:left-[452px] md:top-auto">
         Modo 2D (sem WebGL)
       </div>
     </div>
