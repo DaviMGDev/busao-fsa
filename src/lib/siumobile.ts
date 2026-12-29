@@ -1,5 +1,6 @@
 import { metric } from '@vercel/functions';
 import { getGraphLine, getStopsForLine } from './transit-graph';
+import { decodePolyline } from './polyline';
 import type {
   ArrivalPrediction,
   BusLine,
@@ -584,20 +585,50 @@ export async function getLinhaDetalhes(
     }
   }
 
+  // Prefer pre-indexed street-accurate polylines & codItinerarios from the transit graph
+  const graphLine = getGraphLine(cod);
+  const preIndexedCodIts = Array.from(
+    new Set(
+      (graphLine?.dirs ?? [])
+        .map((d) => d.codIt)
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0)
+    )
+  );
+
   const sampleCodes =
     orderedStopCodes.length > 0 ? orderedStopCodes : paradas.map((p) => p.cod);
-  const codItinerarios = sgl
-    ? await discoverActiveItineraries(sampleCodes, sgl)
-    : [];
+  const codItinerarios =
+    preIndexedCodIts.length > 0
+      ? preIndexedCodIts
+      : sgl
+        ? await discoverActiveItineraries(sampleCodes, sgl)
+        : [];
 
   const itinerarios: ItineraryRoute[] = [];
   const allVehicles: BusVehicle[] = [];
 
+  // Pre-indexed street polylines render instantly 24/7 even with 0 live buses
+  if (graphLine) {
+    graphLine.dirs.forEach((dir, idx) => {
+      if (!dir.poly) return;
+      const pts = decodePolyline(dir.poly);
+      if (pts.length >= 2) {
+        itinerarios.push({
+          codItinerario: dir.codIt ?? -(idx + 1),
+          points: pts,
+        });
+      }
+    });
+  }
+
+  const coveredIts = new Set(itinerarios.map((it) => it.codItinerario));
   if (codItinerarios.length > 0) {
     const itResults = await Promise.allSettled(
       codItinerarios.map(async (codIt) => {
         const [points, vehicles] = await Promise.all([
-          fetchItineraryPolyline(codIt).catch(() => [] as [number, number][]),
+          coveredIts.has(codIt)
+            ? Promise.resolve([] as [number, number][])
+            : fetchItineraryPolyline(codIt).catch(() => [] as [number, number][]),
           fetchVehiclesForItinerary(codIt).catch(() => [] as BusVehicle[]),
         ]);
         return { codIt, points, vehicles };
@@ -606,32 +637,30 @@ export async function getLinhaDetalhes(
 
     for (const r of itResults) {
       if (r.status !== 'fulfilled') continue;
-      if (r.value.points.length >= 2) {
+      if (r.value.points.length >= 2 && !coveredIts.has(r.value.codIt)) {
         itinerarios.push({
           codItinerario: r.value.codIt,
           points: r.value.points,
         });
+        coveredIts.add(r.value.codIt);
       }
       allVehicles.push(...r.value.vehicles);
     }
   }
 
-  if (itinerarios.length === 0) {
-    // Fallback polyline from verified graph stops when no live GPS bus is active
-    const graphLine = getGraphLine(cod);
-    if (graphLine) {
-      const stopByCod = new Map(paradas.map((p) => [p.cod, p]));
-      graphLine.dirs.slice(0, 2).forEach((dir, idx) => {
-        const pts: [number, number][] = [];
-        for (const sc of dir.stops) {
-          const st = stopByCod.get(sc);
-          if (st) pts.push([st.lat, st.lon]);
-        }
-        if (pts.length >= 2) {
-          itinerarios.push({ codItinerario: -(idx + 1), points: pts });
-        }
-      });
-    }
+  if (itinerarios.length === 0 && graphLine) {
+    // Last-resort fallback from verified graph stops
+    const stopByCod = new Map(paradas.map((p) => [p.cod, p]));
+    graphLine.dirs.slice(0, 2).forEach((dir, idx) => {
+      const pts: [number, number][] = [];
+      for (const sc of dir.stops) {
+        const st = stopByCod.get(sc);
+        if (st) pts.push([st.lat, st.lon]);
+      }
+      if (pts.length >= 2) {
+        itinerarios.push({ codItinerario: -(idx + 1), points: pts });
+      }
+    });
   }
 
   return {
@@ -659,6 +688,17 @@ export async function getLinhaVeiculos(
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isFinite(n) && n > 0)
       .slice(0, 4);
+  }
+
+  if (codItinerarios.length === 0) {
+    const graphLine = getGraphLine(cod);
+    codItinerarios = Array.from(
+      new Set(
+        (graphLine?.dirs ?? [])
+          .map((d) => d.codIt)
+          .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0)
+      )
+    );
   }
 
   if (codItinerarios.length === 0) {

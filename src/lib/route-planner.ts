@@ -1,4 +1,9 @@
 import { haversineMeters } from './fsa-places';
+import {
+  decodePolyline,
+  polylineLengthMeters,
+  slicePolylineBetweenStops,
+} from './polyline';
 import type {
   PlannedRoute,
   RouteLeg,
@@ -40,6 +45,17 @@ interface DirRef {
   sent: string;
   stops: number[];
   stopPos: Map<number, number>;
+  poly?: string;
+}
+
+const decodedPolyCache = new Map<string, [number, number][]>();
+
+function getDecodedPolyline(encoded: string): [number, number][] {
+  const cached = decodedPolyCache.get(encoded);
+  if (cached) return cached;
+  const decoded = decodePolyline(encoded);
+  decodedPolyCache.set(encoded, decoded);
+  return decoded;
 }
 
 function walkMinutes(distMeters: number): number {
@@ -59,7 +75,8 @@ function computeBusSegment(
   graph: TransitGraph,
   stopIds: number[],
   fromIdx: number,
-  toIdx: number
+  toIdx: number,
+  encodedPoly?: string
 ): { points: [number, number][]; distMeters: number; minutes: number } {
   const points: [number, number][] = [];
   let distMeters = 0;
@@ -74,12 +91,28 @@ function computeBusSegment(
     points.push([entry[0], entry[1]]);
   }
 
+  let finalPoints = points;
+  let finalDist = distMeters;
+
+  if (encodedPoly && points.length >= 2) {
+    const fullPoly = getDecodedPolyline(encodedPoly);
+    const sliced = slicePolylineBetweenStops(
+      fullPoly,
+      points[0],
+      points[points.length - 1]
+    );
+    if (sliced && sliced.length >= 2) {
+      finalPoints = sliced;
+      finalDist = polylineLengthMeters(sliced);
+    }
+  }
+
   const hops = Math.max(1, toIdx - fromIdx);
   const minutes = Math.max(
     2,
-    Math.round(distMeters / BUS_SPEED_M_PER_MIN + hops * DWELL_MIN_PER_STOP)
+    Math.round(finalDist / BUS_SPEED_M_PER_MIN + hops * DWELL_MIN_PER_STOP)
   );
-  return { points, distMeters, minutes };
+  return { points: finalPoints, distMeters: finalDist, minutes };
 }
 
 function findNearbyStops(
@@ -166,7 +199,14 @@ export function planTransitRoutes(
       dir.stops.forEach((cod, idx) => {
         if (!stopPos.has(cod)) stopPos.set(cod, idx);
       });
-      const ref: DirRef = { line, dirIdx, sent: dir.sent, stops: dir.stops, stopPos };
+      const ref: DirRef = {
+        line,
+        dirIdx,
+        sent: dir.sent,
+        stops: dir.stops,
+        stopPos,
+        poly: dir.poly,
+      };
       dirRefs.push(ref);
       for (const cod of stopPos.keys()) {
         let list = dirsByStop.get(cod);
@@ -198,7 +238,7 @@ export function planTransitRoutes(
     for (const d of destStops) {
       const pos = ref.stopPos.get(d.cod);
       if (pos === undefined || pos <= bestBoard.idx) continue;
-      const seg = computeBusSegment(graph, ref.stops, bestBoard.idx, pos);
+      const seg = computeBusSegment(graph, ref.stops, bestBoard.idx, pos, ref.poly);
       const score = seg.minutes + walkMinutes(d.dist) * 1.15;
       if (!bestAlight || score < bestAlight.score) {
         bestAlight = { stop: d, idx: pos, score };
@@ -209,13 +249,13 @@ export function planTransitRoutes(
     // Re-check if a closer/better boarding stop exists before bestAlight
     let optimalBoard = bestBoard;
     let optimalBoardScore =
-      computeBusSegment(graph, ref.stops, bestBoard.idx, bestAlight.idx).minutes +
+      computeBusSegment(graph, ref.stops, bestBoard.idx, bestAlight.idx, ref.poly).minutes +
       walkMinutes(bestBoard.stop.dist) * 1.15;
 
     for (const o of originStops) {
       const pos = ref.stopPos.get(o.cod);
       if (pos === undefined || pos >= bestAlight.idx) continue;
-      const seg = computeBusSegment(graph, ref.stops, pos, bestAlight.idx);
+      const seg = computeBusSegment(graph, ref.stops, pos, bestAlight.idx, ref.poly);
       const score = seg.minutes + walkMinutes(o.dist) * 1.15;
       if (score < optimalBoardScore) {
         optimalBoardScore = score;
@@ -223,7 +263,7 @@ export function planTransitRoutes(
       }
     }
 
-    const seg = computeBusSegment(graph, ref.stops, optimalBoard.idx, bestAlight.idx);
+    const seg = computeBusSegment(graph, ref.stops, optimalBoard.idx, bestAlight.idx, ref.poly);
     const legs: RouteLeg[] = [];
     let totalWalk = 0;
 
@@ -389,7 +429,7 @@ export function planTransitRoutes(
       if (!stopA) continue;
 
       const neighbors = getNearbyTransferStops(stopACod);
-      const segAMeta = computeBusSegment(graph, refA.stops, board.idx, tAIdx);
+      const segAMeta = computeBusSegment(graph, refA.stops, board.idx, tAIdx, refA.poly);
 
       for (const nb of neighbors) {
         const bCandidates = reachableDestByStop.get(nb.cod);
@@ -420,7 +460,13 @@ export function planTransitRoutes(
 
           if (prevBest && lowerBound > prevBest.score + 4) continue;
 
-          const segBMeta = computeBusSegment(graph, cand.ref.stops, cand.tIdx, cand.alight.idx);
+          const segBMeta = computeBusSegment(
+            graph,
+            cand.ref.stops,
+            cand.tIdx,
+            cand.alight.idx,
+            cand.ref.poly
+          );
           const totalWalk =
             (board.stop.dist > 40 ? board.stop.dist : 0) +
             (nb.dist > 30 ? nb.dist : 0) +

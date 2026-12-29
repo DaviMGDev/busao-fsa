@@ -112,6 +112,8 @@ export type FavoriteItem = FavoriteStop | FavoriteLine;
 export interface TransitGraphDirection {
   sent: string;
   stops: number[];
+  codIt?: number;
+  poly?: string;
 }
 
 export interface TransitGraphLine {
