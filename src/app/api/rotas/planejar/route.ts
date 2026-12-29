@@ -37,10 +37,13 @@ async function fetchOsrmWalk(
     const r = data.routes?.[0];
     const coords = r?.geometry?.coordinates;
     if (data.code !== 'Ok' || !r || !coords || coords.length < 2) return null;
+    const distMeters = Math.round(r.distance ?? 0);
     return {
       points: coords.map(([lon, lat]) => [lat, lon]),
-      distanceMeters: Math.round(r.distance ?? 0),
-      durationMinutes: Math.max(1, Math.round((r.duration ?? 0) / 60)),
+      distanceMeters: distMeters,
+      // Public OSRM demo server's "foot" endpoint uses car-speed durations;
+      // compute realistic walking time from real street distance (~4.5 km/h = 75 m/min).
+      durationMinutes: Math.max(1, Math.round(distMeters / 75)),
     };
   } catch {
     return null;
@@ -157,9 +160,9 @@ export async function GET(req: NextRequest) {
     );
 
     const enrichedTop = await Promise.all(
-      rawRoutes.slice(0, 4).map((r) => enrichRoute(r))
+      rawRoutes.slice(0, 6).map((r) => enrichRoute(r))
     );
-    const allRoutes = [...enrichedTop, ...rawRoutes.slice(4)].sort((a, b) => {
+    const allRoutes = enrichedTop.sort((a, b) => {
       if (a.transfers !== b.transfers) return a.transfers - b.transfers;
       return a.totalMinutes - b.totalMinutes;
     });

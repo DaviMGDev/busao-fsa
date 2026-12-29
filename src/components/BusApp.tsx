@@ -1806,73 +1806,97 @@ export default function BusApp() {
 
                             {/* Timeline chips */}
                             <div className="flex flex-wrap items-center gap-1">
-                              {route.legs.map((leg, i) => (
-                                <span key={i} className="inline-flex items-center gap-1">
-                                  {i > 0 && (
-                                    <span className="text-[10px] app-text-muted">→</span>
-                                  )}
-                                  {leg.type === 'walk' ? (
-                                    <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold app-walk-pill">
-                                      <Footprints className="h-3 w-3" />
-                                      {leg.durationMinutes}m
+                              {(() => {
+                                let busIdx = 0;
+                                return route.legs.map((leg, i) => {
+                                  const color =
+                                    leg.type === 'bus'
+                                      ? ROUTE_COLORS[busIdx++ % ROUTE_COLORS.length]
+                                      : undefined;
+                                  return (
+                                    <span key={i} className="inline-flex items-center gap-1">
+                                      {i > 0 && (
+                                        <span className="text-[10px] app-text-muted">→</span>
+                                      )}
+                                      {leg.type === 'walk' ? (
+                                        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold app-walk-pill">
+                                          <Footprints className="h-3 w-3" />
+                                          {leg.durationMinutes}m
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-extrabold text-white"
+                                          style={{ backgroundColor: color }}
+                                        >
+                                          <Bus className="h-3 w-3" />
+                                          {leg.sgl}
+                                        </span>
+                                      )}
                                     </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-extrabold app-accent-bg">
-                                      <Bus className="h-3 w-3" />
-                                      {leg.sgl}
-                                    </span>
-                                  )}
-                                </span>
-                              ))}
+                                  );
+                                });
+                              })()}
                             </div>
                           </button>
 
                           {/* Expanded leg details */}
                           {isSelected && (
                             <div className="flex flex-col gap-2 border-t app-border px-3 py-2.5">
-                              {route.legs.map((leg, idx) => (
-                                <div key={idx} className="flex items-start gap-2.5 text-xs">
-                                  {leg.type === 'walk' ? (
-                                    <>
-                                      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full app-walk-pill">
-                                        <Footprints className="h-3.5 w-3.5" />
-                                      </span>
-                                      <div className="min-w-0 flex-1">
-                                        <p className="font-semibold">
-                                          Caminhe {formatDistance(leg.distanceMeters)} ({leg.durationMinutes} min)
-                                        </p>
-                                        <p className="truncate text-[11px] app-text-muted">
-                                          Até {leg.toLabel}
-                                        </p>
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <span className="mt-0.5 inline-flex h-6 min-w-[38px] shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-extrabold app-accent-bg">
-                                        {leg.sgl}
-                                      </span>
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                          <p className="font-semibold">
-                                            Linha {leg.sgl} · ~{leg.estimatedMinutes} min ({leg.stopCount} paradas)
-                                          </p>
-                                          {leg.livePrevText && (
-                                            <span className="rounded-full px-2 py-0.5 text-[10px] font-bold app-badge-direct">
-                                              Ao vivo: {leg.livePrevText}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <p className="truncate text-[11px] app-text-muted">
-                                          Embarque: {leg.boardStop.nome}
-                                        </p>
-                                        <p className="truncate text-[11px] app-text-muted">
-                                          Desembarque: {leg.alightStop.nome}
-                                        </p>
-                                      </div>
-                                    </>
-                                  )}
-                                </div>
-                              ))}
+                              {(() => {
+                                let busIdx = 0;
+                                return route.legs.map((leg, idx) => {
+                                  const color =
+                                    leg.type === 'bus'
+                                      ? ROUTE_COLORS[busIdx++ % ROUTE_COLORS.length]
+                                      : undefined;
+                                  return (
+                                    <div key={idx} className="flex items-start gap-2.5 text-xs">
+                                      {leg.type === 'walk' ? (
+                                        <>
+                                          <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full app-walk-pill">
+                                            <Footprints className="h-3.5 w-3.5" />
+                                          </span>
+                                          <div className="min-w-0 flex-1">
+                                            <p className="font-semibold">
+                                              Caminhe {formatDistance(leg.distanceMeters)} ({leg.durationMinutes} min)
+                                            </p>
+                                            <p className="truncate text-[11px] app-text-muted">
+                                              Até {leg.toLabel}
+                                            </p>
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span
+                                            className="mt-0.5 inline-flex h-6 min-w-[38px] shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-extrabold text-white"
+                                            style={{ backgroundColor: color }}
+                                          >
+                                            {leg.sgl}
+                                          </span>
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <p className="font-semibold">
+                                                Linha {leg.sgl} · ~{leg.estimatedMinutes} min ({leg.stopCount} paradas)
+                                              </p>
+                                              {leg.livePrevText && (
+                                                <span className="rounded-full px-2 py-0.5 text-[10px] font-bold app-badge-direct">
+                                                  Ao vivo: {leg.livePrevText}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="truncate text-[11px] app-text-muted">
+                                              Embarque: {leg.boardStop.nome}
+                                            </p>
+                                            <p className="truncate text-[11px] app-text-muted">
+                                              Desembarque: {leg.alightStop.nome}
+                                            </p>
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+                                  );
+                                });
+                              })()}
                             </div>
                           )}
                         </div>

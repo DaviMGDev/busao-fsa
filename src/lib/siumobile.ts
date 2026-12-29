@@ -1,5 +1,5 @@
 import { metric } from '@vercel/functions';
-import { getStopsForLine } from './transit-graph';
+import { getGraphLine, getStopsForLine } from './transit-graph';
 import type {
   ArrivalPrediction,
   BusLine,
@@ -613,6 +613,24 @@ export async function getLinhaDetalhes(
         });
       }
       allVehicles.push(...r.value.vehicles);
+    }
+  }
+
+  if (itinerarios.length === 0) {
+    // Fallback polyline from verified graph stops when no live GPS bus is active
+    const graphLine = getGraphLine(cod);
+    if (graphLine) {
+      const stopByCod = new Map(paradas.map((p) => [p.cod, p]));
+      graphLine.dirs.slice(0, 2).forEach((dir, idx) => {
+        const pts: [number, number][] = [];
+        for (const sc of dir.stops) {
+          const st = stopByCod.get(sc);
+          if (st) pts.push([st.lat, st.lon]);
+        }
+        if (pts.length >= 2) {
+          itinerarios.push({ codItinerario: -(idx + 1), points: pts });
+        }
+      });
     }
   }
 
