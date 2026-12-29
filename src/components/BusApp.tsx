@@ -11,6 +11,7 @@ import {
 import {
   Accessibility,
   ArrowLeft,
+  ArrowRight,
   ArrowUpDown,
   Bus,
   Clock,
@@ -122,7 +123,7 @@ export default function BusApp() {
   const [loadingLines, setLoadingLines] = useState(true);
   const [linesError, setLinesError] = useState<string | null>(null);
 
-  // Search bar state
+  // Omni-search bar state
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
 
@@ -294,7 +295,6 @@ export default function BusApp() {
     fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 1000);
   }, [fetchAllLines, fetchNearbyStops]);
 
-  // Fetch stop details
   const fetchStopDetails = useCallback(async (cod: number, acessOnly: boolean, silent = false) => {
     if (!silent) {
       setLoadingStopDetails(true);
@@ -437,13 +437,9 @@ export default function BusApp() {
 
   const handleManualRefresh = useCallback(() => {
     setCountdown(REFRESH_INTERVAL_SEC);
-    if (selectedStop) {
-      fetchStopDetails(selectedStop.cod, accessibleOnly, true);
-    } else if (selectedLine) {
-      refreshLineVehicles();
-    } else {
-      fetchNearbyStops(searchCenter.lat, searchCenter.lon, 1000);
-    }
+    if (selectedStop) fetchStopDetails(selectedStop.cod, accessibleOnly, true);
+    else if (selectedLine) refreshLineVehicles();
+    else fetchNearbyStops(searchCenter.lat, searchCenter.lon, 1000);
   }, [
     selectedStop,
     selectedLine,
@@ -500,47 +496,42 @@ export default function BusApp() {
     };
   }, [activePlaceField, activeQueryText]);
 
-  // Plan route API call
-  const handlePlanRoute = useCallback(
-    async (origin: SelectedPlace, dest: SelectedPlace) => {
-      setPlanningRoute(true);
-      setRouteError(null);
-      setSelectedLine(null);
-      setLineDetails(null);
-      setSelectedStop(null);
-      setStopDetails(null);
-      setActiveTab('rotas');
-      setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
-      try {
-        const params = new URLSearchParams({
-          oLat: String(origin.lat),
-          oLon: String(origin.lon),
-          dLat: String(dest.lat),
-          dLon: String(dest.lon),
-          oLabel: origin.label,
-          dLabel: dest.label,
-        });
-        const res = await fetch(`/api/rotas/planejar?${params.toString()}`);
-        if (!res.ok) throw new Error('Falha ao calcular rota');
-        const data = (await res.json()) as RoutePlanResponse;
-        setPlannedRoutes(data.routes);
-        if (data.routes.length > 0) {
-          setSelectedRouteId(data.routes[0].id);
-          setFitNonce((n) => n + 1);
-        } else {
-          setSelectedRouteId(null);
-          setRouteError('Não encontramos ônibus direto nem com 1 baldeação entre esses pontos.');
-        }
-      } catch {
-        setRouteError('Erro ao calcular rotas agora. Tente novamente.');
-      } finally {
-        setPlanningRoute(false);
+  const handlePlanRoute = useCallback(async (origin: SelectedPlace, dest: SelectedPlace) => {
+    setPlanningRoute(true);
+    setRouteError(null);
+    setSelectedLine(null);
+    setLineDetails(null);
+    setSelectedStop(null);
+    setStopDetails(null);
+    setActiveTab('rotas');
+    setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
+    try {
+      const params = new URLSearchParams({
+        oLat: String(origin.lat),
+        oLon: String(origin.lon),
+        dLat: String(dest.lat),
+        dLon: String(dest.lon),
+        oLabel: origin.label,
+        dLabel: dest.label,
+      });
+      const res = await fetch(`/api/rotas/planejar?${params.toString()}`);
+      if (!res.ok) throw new Error('Falha ao calcular rota');
+      const data = (await res.json()) as RoutePlanResponse;
+      setPlannedRoutes(data.routes);
+      if (data.routes.length > 0) {
+        setSelectedRouteId(data.routes[0].id);
+        setFitNonce((n) => n + 1);
+      } else {
+        setSelectedRouteId(null);
+        setRouteError('Não encontramos ônibus direto nem com 1 baldeação entre esses pontos.');
       }
-    },
-    []
-  );
+    } catch {
+      setRouteError('Erro ao calcular rotas agora. Tente novamente.');
+    } finally {
+      setPlanningRoute(false);
+    }
+  }, []);
 
-  // Trigger planning automatically when both Origin & Destination are selected
   useEffect(() => {
     if (routeOrigin && routeDest && activeTab === 'rotas') {
       handlePlanRoute(routeOrigin, routeDest);
@@ -633,7 +624,7 @@ export default function BusApp() {
     [pickMode, selectedLine, activeTab, fetchNearbyStops]
   );
 
-  // Filtered lines
+  // Filtered lines + Omni-search landmark matches
   const filteredLines = useMemo(() => {
     const q = normalizeSearch(searchQuery.trim());
     if (!q) return allLines;
@@ -641,6 +632,12 @@ export default function BusApp() {
       (l) => normalizeSearch(l.sgl).includes(q) || normalizeSearch(l.nom).includes(q)
     );
   }, [allLines, searchQuery]);
+
+  const matchedLandmarks = useMemo(() => {
+    const q = normalizeSearch(searchQuery.trim());
+    if (!q) return [];
+    return FSA_LANDMARKS.filter((lm) => normalizeSearch(lm.label).includes(q));
+  }, [searchQuery]);
 
   const visibleVehicles = useMemo(() => {
     const list = lineDetails?.veiculos ?? [];
@@ -708,11 +705,8 @@ export default function BusApp() {
       cycleSheet();
       return;
     }
-    if (deltaY < -40) {
-      setSheetSnap((prev) => (prev === 'peek' ? 'half' : 'full'));
-    } else if (deltaY > 40) {
-      setSheetSnap((prev) => (prev === 'full' ? 'half' : 'peek'));
-    }
+    if (deltaY < -40) setSheetSnap((prev) => (prev === 'peek' ? 'half' : 'full'));
+    else if (deltaY > 40) setSheetSnap((prev) => (prev === 'full' ? 'half' : 'peek'));
   };
 
   const sheetHeightClass =
@@ -721,6 +715,211 @@ export default function BusApp() {
       : sheetSnap === 'half'
         ? 'h-[46dvh]'
         : 'h-[84dvh]';
+
+  const mobileGpsBottom =
+    sheetSnap === 'peek'
+      ? 'bottom-[136px]'
+      : sheetSnap === 'half'
+        ? 'bottom-[calc(46dvh+12px)]'
+        : 'hidden';
+
+  // Reusable omni-search bar rendered inside desktop sidebar or mobile top bar
+  const renderSearchBar = (compactOnMobile: boolean) => (
+    <div
+      className={`relative flex items-center gap-2 ${
+        compactOnMobile
+          ? 'rounded-2xl border p-2 shadow-lg app-glass'
+          : 'border-b app-border p-3'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => {
+          setSelectedLine(null);
+          setLineDetails(null);
+          setSelectedStop(null);
+          setStopDetails(null);
+          clearPlannedRoute();
+          setActiveTab('paradas');
+          triggerFly(FSA_CENTER[0], FSA_CENTER[1], 13.5);
+          fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 1000);
+        }}
+        className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 font-bold tracking-tight app-accent-bg shadow-sm transition hover:opacity-95 cursor-pointer"
+        title="Busão FSA — Voltar ao centro"
+        aria-label="Busão FSA — Voltar ao centro"
+      >
+        <Bus className="h-5 w-5" aria-hidden="true" />
+        {!compactOnMobile && <span className="font-signage hidden text-sm lg:inline">Busão FSA</span>}
+      </button>
+
+      <div className="relative flex-1 min-w-0">
+        <Search
+          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 app-text-muted"
+          aria-hidden="true"
+        />
+        <input
+          type="text"
+          inputMode="search"
+          enterKeyHint="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setTimeout(() => setSearchFocused(false), 200)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setSearchFocused(false);
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          placeholder="Linha ou local…"
+          aria-label="Buscar linha ou local em Feira de Santana"
+          className="h-11 w-full rounded-xl border app-border app-subtle pl-9 pr-9 text-sm outline-none transition focus:border-emerald-600"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            aria-label="Limpar busca"
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 app-text-muted hover:opacity-80 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => {
+          setAccessibleOnly((prev) => {
+            const next = !prev;
+            showToast(
+              next ? 'Filtro de acessibilidade ativado' : 'Mostrando todos os veículos'
+            );
+            return next;
+          });
+        }}
+        aria-pressed={accessibleOnly}
+        aria-label="Filtrar veículos acessíveis"
+        title="Filtrar veículos acessíveis (com elevador)"
+        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
+          accessibleOnly
+            ? 'border-emerald-600 app-accent-bg shadow-sm'
+            : 'app-border app-subtle hover:opacity-85'
+        }`}
+      >
+        <Accessibility className="h-[18px] w-[18px]" aria-hidden="true" />
+      </button>
+
+      <ThemeToggle onResolvedChange={setTheme} />
+
+      {/* Omni-search dropdown: lines + FSA places */}
+      {searchFocused && searchQuery.trim().length > 0 && (
+        <div className="absolute left-2 right-2 top-[calc(100%+4px)] z-50 max-h-80 overflow-y-auto rounded-2xl border p-1.5 shadow-xl app-glass custom-scroll">
+          {matchedLandmarks.length === 0 && filteredLines.length === 0 ? (
+            <p className="px-3 py-4 text-center text-sm app-text-muted">
+              Nada encontrado para “{searchQuery}”.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {matchedLandmarks.map((lm) => (
+                <div
+                  key={lm.id}
+                  className="flex items-center gap-2 rounded-xl px-2.5 py-2 transition app-hover"
+                >
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setSelectedLine(null);
+                      setLineDetails(null);
+                      setSelectedStop(null);
+                      setStopDetails(null);
+                      clearPlannedRoute();
+                      setActiveTab('paradas');
+                      triggerFly(lm.lat, lm.lon, lm.zoom ?? 15.5);
+                      fetchNearbyStops(lm.lat, lm.lon, 1000);
+                      setSearchQuery('');
+                      setSearchFocused(false);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-accent-soft">
+                      <MapPin className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">{lm.label}</p>
+                      <p className="text-[11px] app-text-muted">Ver paradas próximas</p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setDestText(lm.label);
+                      setRouteDest({ lat: lm.lat, lon: lm.lon, label: lm.label });
+                      setActiveTab('rotas');
+                      setSearchQuery('');
+                      setSearchFocused(false);
+                      setSheetSnap('half');
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold app-accent-bg cursor-pointer"
+                  >
+                    Ir <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+
+              {filteredLines.slice(0, 10).map((line) => (
+                <button
+                  key={line.cod}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    handleSelectLine(line);
+                    setSearchQuery('');
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition app-hover cursor-pointer"
+                >
+                  <span className="font-signage inline-flex min-w-[46px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-bold app-accent-soft">
+                    {line.sgl}
+                  </span>
+                  <span className="truncate text-sm font-medium">{line.nom}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  // Reusable landmark chips bar (side of sidebar on desktop, below search on mobile)
+  const renderLandmarkChips = () => (
+    <nav
+      aria-label="Locais rápidos de Feira de Santana"
+      className="pointer-events-auto flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+    >
+      {FSA_LANDMARKS.map((lm) => (
+        <button
+          key={lm.id}
+          type="button"
+          onClick={() => {
+            setSelectedLine(null);
+            setLineDetails(null);
+            setSelectedStop(null);
+            setStopDetails(null);
+            clearPlannedRoute();
+            setActiveTab('paradas');
+            triggerFly(lm.lat, lm.lon, lm.zoom ?? 15.5);
+            fetchNearbyStops(lm.lat, lm.lon, 1000);
+          }}
+          className="shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm app-glass transition hover:border-emerald-600 cursor-pointer"
+        >
+          {lm.label}
+        </button>
+      ))}
+    </nav>
+  );
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden app-surface">
@@ -751,11 +950,9 @@ export default function BusApp() {
 
       {/* Pick-on-map banner */}
       {pickMode && (
-        <div className="fixed left-1/2 top-20 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border app-border app-accent-bg px-4 py-2 text-xs font-semibold shadow-xl md:top-5">
+        <div className="fixed left-1/2 top-20 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border app-border app-accent-bg px-4 py-2 text-xs font-semibold shadow-xl md:top-16">
           <MapPin className="h-4 w-4 shrink-0" />
-          <span>
-            Toque no mapa para {pickMode === 'origin' ? 'Origem' : 'Destino'}
-          </span>
+          <span>Toque no mapa para {pickMode === 'origin' ? 'Origem' : 'Destino'}</span>
           <button
             type="button"
             onClick={() => {
@@ -769,208 +966,112 @@ export default function BusApp() {
         </div>
       )}
 
-      {/* Floating Top Bar + Landmark Chips */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-col gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:left-4 md:right-auto md:top-4 md:w-[420px] md:p-0 lg:w-[440px]">
-        <div className="pointer-events-auto relative flex items-center gap-2 rounded-2xl border p-2 shadow-lg app-glass">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedLine(null);
-              setLineDetails(null);
-              setSelectedStop(null);
-              setStopDetails(null);
-              clearPlannedRoute();
-              setActiveTab('paradas');
-              triggerFly(FSA_CENTER[0], FSA_CENTER[1], 13.5);
-              fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 1000);
-            }}
-            className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 font-bold tracking-tight app-accent-bg shadow-sm transition hover:opacity-95 cursor-pointer"
-            title="Busão FSA — Voltar ao centro"
-            aria-label="Busão FSA — Voltar ao centro"
-          >
-            <Bus className="h-5 w-5" aria-hidden="true" />
-            <span className="hidden text-sm lg:inline">Busão FSA</span>
-          </button>
-
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 app-text-muted"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              inputMode="search"
-              enterKeyHint="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setSearchFocused(false);
-                  (e.target as HTMLInputElement).blur();
-                }
-              }}
-              placeholder="Linha ou destino…"
-              aria-label="Buscar linha de ônibus"
-              className="h-11 w-full rounded-xl border app-border app-subtle pl-9 pr-9 text-sm outline-none transition focus:border-emerald-500"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Limpar busca"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 app-text-muted hover:opacity-80 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAccessibleOnly((prev) => {
-                const next = !prev;
-                showToast(
-                  next ? 'Filtro de acessibilidade ativado' : 'Mostrando todos os veículos'
-                );
-                return next;
-              });
-            }}
-            aria-pressed={accessibleOnly}
-            aria-label="Filtrar veículos acessíveis"
-            title="Filtrar veículos acessíveis (com elevador)"
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
-              accessibleOnly
-                ? 'border-emerald-600 app-accent-bg shadow-sm'
-                : 'app-border app-subtle hover:opacity-85'
-            }`}
-          >
-            <Accessibility className="h-[18px] w-[18px]" aria-hidden="true" />
-          </button>
-
-          <ThemeToggle onResolvedChange={setTheme} />
-
-          {/* Live search dropdown */}
-          {searchFocused && searchQuery.trim().length > 0 && (
-            <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-72 overflow-y-auto rounded-2xl border p-1.5 shadow-xl app-glass custom-scroll">
-              {filteredLines.length === 0 ? (
-                <p className="px-3 py-4 text-center text-sm app-text-muted">
-                  Nenhuma linha encontrada para “{searchQuery}”.
-                </p>
-              ) : (
-                filteredLines.slice(0, 12).map((line) => (
-                  <button
-                    key={line.cod}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      handleSelectLine(line);
-                      setSearchQuery('');
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition app-hover cursor-pointer"
-                  >
-                    <span className="inline-flex min-w-[46px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-extrabold app-accent-soft">
-                      {line.sgl}
-                    </span>
-                    <span className="truncate text-sm font-medium">{line.nom}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* FSA Quick-jump chips */}
-        <nav
-          aria-label="Locais rápidos de Feira de Santana"
-          className="pointer-events-auto flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
-        >
-          {FSA_LANDMARKS.map((lm) => (
-            <button
-              key={lm.id}
-              type="button"
-              onClick={() => {
-                setSelectedLine(null);
-                setLineDetails(null);
-                setSelectedStop(null);
-                setStopDetails(null);
-                clearPlannedRoute();
-                setActiveTab('paradas');
-                triggerFly(lm.lat, lm.lon, lm.zoom ?? 15.5);
-                fetchNearbyStops(lm.lat, lm.lon, 1000);
-              }}
-              className="shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm app-glass transition hover:border-emerald-600 cursor-pointer"
-            >
-              {lm.label}
-            </button>
-          ))}
-        </nav>
+      {/* Mobile Top Bar (search + chips stacked cleanly on < md) */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-col gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:hidden">
+        <div className="pointer-events-auto">{renderSearchBar(true)}</div>
+        {renderLandmarkChips()}
       </header>
 
-      {/* Right Floating Map Controls */}
-      <div className="fixed right-3 top-[116px] z-20 flex flex-col items-end gap-2 md:right-4 md:top-4">
-        <div className="flex items-center overflow-hidden rounded-full border shadow-lg app-glass">
+      {/* Desktop Landmark Chips placed TO THE SIDE of the unified sidebar */}
+      <div className="pointer-events-none fixed left-[432px] right-4 top-4 z-20 hidden md:block lg:left-[452px]">
+        {renderLandmarkChips()}
+      </div>
+
+      {/* Mobile contextual live pill (top-right, only when monitoring a stop/line) */}
+      {hasLiveTarget && (
+        <div className="fixed right-3 top-[118px] z-20 flex items-center overflow-hidden rounded-full border shadow-lg app-glass md:hidden">
           <button
             type="button"
             onClick={() => setAutoRefresh((prev) => !prev)}
             aria-label={autoRefresh ? 'Pausar atualização automática' : 'Retomar atualização automática'}
-            className="flex h-9 items-center gap-1.5 pl-3 pr-2 text-xs font-semibold transition hover:opacity-80 cursor-pointer"
+            className="flex h-9 items-center gap-1.5 pl-3 pr-2 text-xs font-semibold cursor-pointer"
           >
             {autoRefresh ? (
-              <Pause className="h-3.5 w-3.5 app-accent-text" aria-hidden="true" />
+              <Pause className="h-3.5 w-3.5 app-accent-text" />
             ) : (
-              <Play className="h-3.5 w-3.5 app-text-muted" aria-hidden="true" />
+              <Play className="h-3.5 w-3.5 app-text-muted" />
             )}
-            <span className="tabular-nums">
-              {hasLiveTarget ? (autoRefresh ? `${countdown}s` : 'Pausado') : 'Ao vivo'}
-            </span>
+            <span className="font-signage">{autoRefresh ? `${countdown}s` : 'Pausado'}</span>
           </button>
           <button
             type="button"
             onClick={handleManualRefresh}
             aria-label="Atualizar agora"
-            className="flex h-9 w-9 items-center justify-center border-l app-border transition app-hover cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center border-l app-border app-hover cursor-pointer"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
-              aria-hidden="true"
-            />
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`} />
           </button>
         </div>
+      )}
 
-        <button
-          type="button"
-          onClick={handleLocateGps}
-          aria-label="Usar minha localização GPS"
-          title="Minha localização"
-          className="flex h-11 w-11 items-center justify-center rounded-full border shadow-lg app-glass transition hover:border-emerald-600 cursor-pointer"
-        >
-          {locatingGps ? (
-            <Loader2 className="h-5 w-5 animate-spin app-accent-text" aria-hidden="true" />
-          ) : (
-            <Crosshair className="h-5 w-5 app-accent-text" aria-hidden="true" />
-          )}
-        </button>
+      {/* Bottom-Right Map Controls (GPS + Zoom In/Out on Desktop; GPS above sheet on Mobile) */}
+      <div
+        className={`fixed right-3 z-20 flex items-end gap-2 md:bottom-9 md:right-4 ${mobileGpsBottom} md:flex`}
+      >
+        {/* Desktop contextual live pill beside bottom-right controls */}
+        {hasLiveTarget && (
+          <div className="hidden items-center overflow-hidden rounded-full border shadow-lg app-glass md:flex">
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((prev) => !prev)}
+              aria-label={autoRefresh ? 'Pausar atualização automática' : 'Retomar atualização automática'}
+              className="flex h-10 items-center gap-1.5 pl-3.5 pr-2.5 text-xs font-semibold transition hover:opacity-80 cursor-pointer"
+            >
+              {autoRefresh ? (
+                <Pause className="h-3.5 w-3.5 app-accent-text" />
+              ) : (
+                <Play className="h-3.5 w-3.5 app-text-muted" />
+              )}
+              <span className="font-signage">{autoRefresh ? `${countdown}s` : 'Pausado'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              aria-label="Atualizar agora"
+              className="flex h-10 w-10 items-center justify-center border-l app-border transition app-hover cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
+              />
+            </button>
+          </div>
+        )}
 
-        <div className="hidden flex-col overflow-hidden rounded-full border shadow-lg app-glass sm:flex">
+        <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => mapActionsRef.current?.zoomIn()}
-            aria-label="Aumentar zoom"
-            className="flex h-9 w-9 items-center justify-center border-b app-border transition app-hover cursor-pointer"
+            onClick={handleLocateGps}
+            aria-label="Usar minha localização GPS"
+            title="Minha localização"
+            className="flex h-11 w-11 items-center justify-center rounded-full border shadow-lg app-glass transition hover:border-emerald-600 cursor-pointer"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            {locatingGps ? (
+              <Loader2 className="h-5 w-5 animate-spin app-accent-text" aria-hidden="true" />
+            ) : (
+              <Crosshair className="h-5 w-5 app-accent-text" aria-hidden="true" />
+            )}
           </button>
-          <button
-            type="button"
-            onClick={() => mapActionsRef.current?.zoomOut()}
-            aria-label="Diminuir zoom"
-            className="flex h-9 w-9 items-center justify-center transition app-hover cursor-pointer"
-          >
-            <Minus className="h-4 w-4" aria-hidden="true" />
-          </button>
+
+          <div className="hidden flex-col overflow-hidden rounded-full border shadow-lg app-glass md:flex">
+            <button
+              type="button"
+              onClick={() => mapActionsRef.current?.zoomIn()}
+              aria-label="Aumentar zoom"
+              title="Aumentar zoom"
+              className="flex h-10 w-10 items-center justify-center border-b app-border transition app-hover cursor-pointer"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => mapActionsRef.current?.zoomOut()}
+              aria-label="Diminuir zoom"
+              title="Diminuir zoom"
+              className="flex h-10 w-10 items-center justify-center transition app-hover cursor-pointer"
+            >
+              <Minus className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -979,17 +1080,20 @@ export default function BusApp() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-[120px] z-50 -translate-x-1/2 rounded-full bg-slate-900/92 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur md:bottom-5 md:left-auto md:right-5 md:top-auto md:translate-x-0"
+          className="pointer-events-none fixed left-1/2 top-[120px] z-50 -translate-x-1/2 rounded-full bg-slate-900/92 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur md:left-auto md:right-4 md:top-16 md:translate-x-0"
         >
           {toast}
         </div>
       )}
 
-      {/* Responsive Side Panel (Desktop) / Draggable Bottom Sheet (Mobile) */}
+      {/* Unified Desktop Sidebar / Mobile Draggable Bottom Sheet */}
       <aside
         aria-label="Painel de paradas, linhas, rotas e favoritos"
-        className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border-t shadow-2xl app-glass transition-[height] duration-300 ease-out md:bottom-4 md:left-4 md:right-auto md:top-[128px] md:h-auto md:w-[420px] md:rounded-2xl md:border lg:w-[440px] ${sheetHeightClass}`}
+        className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border-t shadow-2xl app-glass transition-[height] duration-300 ease-out md:bottom-4 md:left-4 md:right-auto md:top-4 md:h-auto md:w-[400px] md:rounded-2xl md:border lg:w-[420px] ${sheetHeightClass}`}
       >
+        {/* Desktop Integrated Search Header */}
+        <div className="hidden shrink-0 md:block">{renderSearchBar(false)}</div>
+
         {/* Mobile drag pill */}
         <button
           type="button"
@@ -1096,7 +1200,7 @@ export default function BusApp() {
                     )}
 
                     <section>
-                      <h3 className="mb-2 text-xs font-bold uppercase tracking-wider app-text-muted">
+                      <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider app-text-muted">
                         Próximas chegadas
                       </h3>
                       {loadingStopDetails ? (
@@ -1109,7 +1213,7 @@ export default function BusApp() {
                           {stopDetailsError}
                         </div>
                       ) : (stopDetails?.previsoes.length ?? 0) === 0 ? (
-                        <div className="rounded-xl border app-border app-subtle p-4 text-center">
+                        <div className="rounded-xl app-subtle p-4 text-center">
                           <Clock className="mx-auto mb-1.5 h-5 w-5 app-text-muted" />
                           <p className="text-xs font-semibold">
                             Nenhuma previsão nos próximos 30 min
@@ -1127,7 +1231,7 @@ export default function BusApp() {
                                 onClick={() => openLineByCodeOrSigla(null, p.sgLin)}
                                 className="flex w-full items-center gap-3 rounded-xl border app-border app-surface p-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
                               >
-                                <span className="inline-flex min-w-[48px] shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-xs font-extrabold app-accent-bg">
+                                <span className="font-signage inline-flex min-w-[50px] shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-sm font-bold app-accent-bg">
                                   {p.sgLin}
                                 </span>
                                 <div className="min-w-0 flex-1">
@@ -1148,14 +1252,14 @@ export default function BusApp() {
                                 <div className="shrink-0 text-right">
                                   {p.minutes !== null ? (
                                     <span
-                                      className={`inline-flex rounded-lg px-2 py-1 text-sm font-extrabold tabular-nums ${
+                                      className={`font-signage inline-flex rounded-lg px-2.5 py-1 text-sm font-bold ${
                                         p.minutes <= 3 ? 'app-accent-bg' : 'app-accent-soft'
                                       }`}
                                     >
                                       {p.minutes === 0 ? 'Agora' : `${p.minutes} min`}
                                     </span>
                                   ) : (
-                                    <span className="inline-flex rounded-lg px-2 py-1 text-xs font-bold app-badge-warn">
+                                    <span className="font-signage inline-flex rounded-lg px-2 py-1 text-xs font-bold app-badge-warn">
                                       {p.departureTime ? `Saída ${p.departureTime}` : p.prev}
                                     </span>
                                   )}
@@ -1169,18 +1273,18 @@ export default function BusApp() {
 
                     {stopDetails && stopDetails.linhas.length > 0 && (
                       <section>
-                        <h3 className="mb-2 text-xs font-bold uppercase tracking-wider app-text-muted">
+                        <h3 className="mb-1.5 text-[11px] font-bold uppercase tracking-wider app-text-muted">
                           Linhas nesta parada ({stopDetails.linhas.length})
                         </h3>
-                        <ul className="flex flex-col gap-1.5">
+                        <ul className="divide-y app-border overflow-hidden rounded-xl border app-surface">
                           {stopDetails.linhas.map((l) => (
                             <li key={l.codLinha}>
                               <button
                                 type="button"
                                 onClick={() => openLineByCodeOrSigla(l.codLinha, l.numLinha)}
-                                className="flex w-full items-center gap-2.5 rounded-xl border app-border app-subtle px-2.5 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
+                                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition app-hover cursor-pointer"
                               >
-                                <span className="inline-flex min-w-[44px] shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 text-xs font-bold app-accent-soft">
+                                <span className="font-signage inline-flex min-w-[44px] shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 text-xs font-bold app-accent-soft">
                                   {l.numLinha}
                                 </span>
                                 <span className="truncate text-xs font-medium">{l.descricao}</span>
@@ -1192,16 +1296,34 @@ export default function BusApp() {
                     )}
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-3">
+                    {/* Action-oriented quick CTA */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('rotas');
+                        if (sheetSnap === 'peek') setSheetSnap('half');
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl app-subtle px-3 py-2.5 text-left transition app-hover cursor-pointer"
+                    >
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-accent-bg">
+                        <RouteIcon className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold">Para onde você vai?</p>
+                        <p className="text-[11px] app-text-muted">
+                          Planeje sua rota com ônibus, baldeação e caminhada
+                        </p>
+                      </div>
+                      <ArrowRight className="h-4 w-4 app-text-muted" />
+                    </button>
+
                     <div className="flex items-center justify-between px-0.5">
-                      <h2 className="text-xs font-bold uppercase tracking-wider app-text-muted">
+                      <h2 className="text-[11px] font-bold uppercase tracking-wider app-text-muted">
                         Paradas próximas ({nearbyStops.length})
                       </h2>
                       <span className="text-[11px] app-text-muted">Raio 1 km</span>
                     </div>
-                    <p className="px-0.5 text-[11px] app-text-muted">
-                      Toque em qualquer ponto do mapa para buscar paradas naquela região.
-                    </p>
 
                     {loadingStops ? (
                       <div className="flex items-center justify-center gap-2 py-8 text-xs app-text-muted">
@@ -1213,19 +1335,19 @@ export default function BusApp() {
                         {stopsError}
                       </div>
                     ) : nearbyStops.length === 0 ? (
-                      <div className="rounded-xl border app-border app-subtle p-4 text-center text-xs app-text-muted">
-                        Nenhuma parada encontrada em 1 km deste ponto.
+                      <div className="rounded-xl app-subtle p-4 text-center text-xs app-text-muted">
+                        Nenhuma parada encontrada em 1 km. Toque em outro ponto do mapa.
                       </div>
                     ) : (
-                      <ul className="flex flex-col gap-1.5">
+                      <ul className="divide-y app-border overflow-hidden rounded-xl border app-surface">
                         {nearbyStops.map((stop) => (
                           <li key={stop.cod}>
                             <button
                               type="button"
                               onClick={() => handleSelectStop(stop)}
-                              className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-3 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
+                              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition app-hover cursor-pointer"
                             >
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-accent-soft">
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-accent-soft">
                                 <MapPin className="h-4 w-4" aria-hidden="true" />
                               </div>
                               <div className="min-w-0 flex-1">
@@ -1236,7 +1358,7 @@ export default function BusApp() {
                                 </p>
                               </div>
                               {stop.distanceMeters !== undefined && (
-                                <span className="shrink-0 text-[11px] font-semibold app-text-muted tabular-nums">
+                                <span className="font-signage shrink-0 text-[11px] font-semibold app-text-muted">
                                   {formatDistance(stop.distanceMeters)}
                                 </span>
                               )}
@@ -1245,6 +1367,9 @@ export default function BusApp() {
                         ))}
                       </ul>
                     )}
+                    <p className="px-0.5 text-center text-[11px] app-text-muted">
+                      Toque em qualquer ponto do mapa para buscar paradas ali.
+                    </p>
                   </div>
                 )}
               </div>
@@ -1272,7 +1397,7 @@ export default function BusApp() {
                       </button>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="inline-flex shrink-0 items-center rounded-lg px-2 py-0.5 text-xs font-extrabold app-accent-bg">
+                          <span className="font-signage inline-flex shrink-0 items-center rounded-lg px-2 py-0.5 text-sm font-bold app-accent-bg">
                             {selectedLine.sgl}
                           </span>
                           <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold app-accent-soft">
@@ -1352,11 +1477,11 @@ export default function BusApp() {
                         <div className="flex flex-col gap-3">
                           <section>
                             <div className="mb-1.5 flex items-center justify-between">
-                              <h3 className="text-xs font-bold uppercase tracking-wider app-text-muted">
+                              <h3 className="text-[11px] font-bold uppercase tracking-wider app-text-muted">
                                 Veículos em circulação
                               </h3>
                               {lineDetails?.horaConsulta && (
-                                <span className="text-[11px] app-text-muted">
+                                <span className="font-signage text-[11px] app-text-muted">
                                   {lineDetails.horaConsulta.split(' ')[1] ??
                                     lineDetails.horaConsulta}
                                 </span>
@@ -1364,12 +1489,12 @@ export default function BusApp() {
                             </div>
 
                             {visibleVehicles.length === 0 ? (
-                              <div className="rounded-xl border app-border app-subtle p-3 text-center text-xs app-text-muted">
+                              <div className="rounded-xl app-subtle p-3 text-center text-xs app-text-muted">
                                 Nenhum ônibus localizado no GPS agora. Consulte a aba{' '}
                                 <strong>Horários</strong>.
                               </div>
                             ) : (
-                              <ul className="flex flex-col gap-1.5">
+                              <ul className="divide-y app-border overflow-hidden rounded-xl border app-surface">
                                 {visibleVehicles.map((v) => {
                                   const itIdx = Math.max(
                                     0,
@@ -1381,7 +1506,7 @@ export default function BusApp() {
                                       <button
                                         type="button"
                                         onClick={() => triggerFly(v.lat, v.lon, 16)}
-                                        className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-3 py-2 text-left transition hover:border-emerald-600 cursor-pointer"
+                                        className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition app-hover cursor-pointer"
                                       >
                                         <span
                                           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white"
@@ -1410,16 +1535,16 @@ export default function BusApp() {
 
                           {lineDetails && lineDetails.paradas.length > 0 && (
                             <section>
-                              <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wider app-text-muted">
+                              <h3 className="mb-1.5 text-[11px] font-bold uppercase tracking-wider app-text-muted">
                                 Paradas verificadas da linha ({lineDetails.paradas.length})
                               </h3>
-                              <ul className="flex flex-col gap-1.5">
+                              <ul className="divide-y app-border overflow-hidden rounded-xl border app-surface">
                                 {lineDetails.paradas.map((s) => (
                                   <li key={s.cod}>
                                     <button
                                       type="button"
                                       onClick={() => handleSelectStop(s)}
-                                      className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-2.5 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
+                                      className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition app-hover cursor-pointer"
                                     >
                                       <MapPin className="h-3.5 w-3.5 shrink-0 app-accent-text" />
                                       <div className="min-w-0 flex-1">
@@ -1444,7 +1569,7 @@ export default function BusApp() {
                         Carregando quadro de horários…
                       </div>
                     ) : !lineTimetable || lineTimetable.qros.length === 0 ? (
-                      <div className="rounded-xl border app-border app-subtle p-4 text-center text-xs app-text-muted">
+                      <div className="rounded-xl app-subtle p-4 text-center text-xs app-text-muted">
                         Quadro de horários não disponível no SIU Mobile para esta linha.
                       </div>
                     ) : (
@@ -1485,7 +1610,7 @@ export default function BusApp() {
                                   return (
                                     <span
                                       key={`${origin}-${time}-${idx}`}
-                                      className={`rounded-lg py-1.5 text-center text-xs font-semibold tabular-nums ${
+                                      className={`font-signage rounded-lg py-1.5 text-center text-xs font-semibold ${
                                         isNext
                                           ? 'app-accent-bg shadow-sm'
                                           : isPast
@@ -1506,7 +1631,7 @@ export default function BusApp() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    <h2 className="px-0.5 text-xs font-bold uppercase tracking-wider app-text-muted">
+                    <h2 className="px-0.5 text-[11px] font-bold uppercase tracking-wider app-text-muted">
                       Linhas de Feira de Santana ({filteredLines.length})
                     </h2>
                     {loadingLines ? (
@@ -1519,15 +1644,15 @@ export default function BusApp() {
                         {linesError}
                       </div>
                     ) : (
-                      <ul className="flex flex-col gap-1.5">
+                      <ul className="divide-y app-border overflow-hidden rounded-xl border app-surface">
                         {filteredLines.map((line) => (
                           <li key={line.cod}>
                             <button
                               type="button"
                               onClick={() => handleSelectLine(line)}
-                              className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-2.5 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
+                              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition app-hover cursor-pointer"
                             >
-                              <span className="inline-flex min-w-[48px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-extrabold app-accent-soft">
+                              <span className="font-signage inline-flex min-w-[48px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-bold app-accent-soft">
                                 {line.sgl}
                               </span>
                               <span className="min-w-0 flex-1 truncate text-xs font-medium">
@@ -1551,10 +1676,8 @@ export default function BusApp() {
           <div role="tabpanel" aria-labelledby="tab-rotas" hidden={activeTab !== 'rotas'}>
             {activeTab === 'rotas' && (
               <div className="flex flex-col gap-3 p-3">
-                {/* Origin / Destination Composer */}
-                <div className="relative rounded-2xl border app-border app-subtle p-2">
+                <div className="relative rounded-2xl app-subtle p-2">
                   <div className="flex flex-col gap-2 pr-10">
-                    {/* Origin row */}
                     <div className="relative flex items-center gap-2 rounded-xl border app-border app-surface px-2.5">
                       <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600 ring-4 ring-emerald-500/20" />
                       <input
@@ -1593,7 +1716,6 @@ export default function BusApp() {
                       </button>
                     </div>
 
-                    {/* Destination row */}
                     <div className="relative flex items-center gap-2 rounded-xl border app-border app-surface px-2.5">
                       <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600 ring-4 ring-rose-500/20" />
                       <input
@@ -1624,7 +1746,6 @@ export default function BusApp() {
                     </div>
                   </div>
 
-                  {/* Swap button */}
                   <button
                     type="button"
                     onClick={handleSwapEndpoints}
@@ -1635,7 +1756,6 @@ export default function BusApp() {
                     <ArrowUpDown className="h-4 w-4 app-accent-text" />
                   </button>
 
-                  {/* Suggestions dropdown */}
                   {activePlaceField && (
                     <div className="mt-2 max-h-52 overflow-y-auto rounded-xl border app-border app-surface p-1 shadow-lg custom-scroll">
                       {loadingSuggestions ? (
@@ -1645,7 +1765,7 @@ export default function BusApp() {
                         </div>
                       ) : placeSuggestions.length === 0 ? (
                         <p className="px-3 py-2 text-xs app-text-muted">
-                          Nenhum local encontrado. Tente outro nome ou toque no ícone de pino.
+                          Nenhum local encontrado. Tente outro nome ou toque no pino.
                         </p>
                       ) : (
                         placeSuggestions.map((place) => (
@@ -1690,10 +1810,9 @@ export default function BusApp() {
                   )}
                 </div>
 
-                {/* Quick route presets */}
                 {!planningRoute && plannedRoutes.length === 0 && !routeError && (
                   <div className="flex flex-col gap-2">
-                    <p className="px-0.5 text-[11px] font-semibold uppercase tracking-wider app-text-muted">
+                    <p className="px-0.5 text-[11px] font-bold uppercase tracking-wider app-text-muted">
                       Sugestões rápidas
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -1730,13 +1849,13 @@ export default function BusApp() {
                       ))}
                     </div>
                     <p className="mt-1 px-0.5 text-[11px] app-text-muted">
-                      Motor próprio usando o grafo de paradas do SIU Mobile FSA + caminhadas reais via OSRM. Tempos dentro do ônibus são estimados.
+                      Grafo de paradas do SIU Mobile FSA + caminhadas reais via OSRM. Tempos a bordo são estimados.
                     </p>
                   </div>
                 )}
 
                 {planningRoute && (
-                  <div className="flex items-center justify-center gap-2 rounded-xl border app-border py-6 text-xs app-text-muted">
+                  <div className="flex items-center justify-center gap-2 rounded-xl app-subtle py-6 text-xs app-text-muted">
                     <Loader2 className="h-4 w-4 animate-spin app-accent-text" />
                     Calculando melhores rotas e caminhadas…
                   </div>
@@ -1751,7 +1870,7 @@ export default function BusApp() {
                 {plannedRoutes.length > 0 && (
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between px-0.5">
-                      <h3 className="text-xs font-bold uppercase tracking-wider app-text-muted">
+                      <h3 className="text-[11px] font-bold uppercase tracking-wider app-text-muted">
                         Melhores opções ({plannedRoutes.length})
                       </h3>
                       <button
@@ -1782,10 +1901,9 @@ export default function BusApp() {
                             }}
                             className="flex w-full flex-col gap-2 p-3 text-left cursor-pointer"
                           >
-                            {/* Top summary row */}
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <span className="text-base font-extrabold tabular-nums">
+                                <span className="font-signage text-lg font-bold">
                                   {route.totalMinutes} min
                                 </span>
                                 <span
@@ -1798,13 +1916,12 @@ export default function BusApp() {
                                   {route.transfers === 0 ? 'Direta' : '1 baldeação'}
                                 </span>
                               </div>
-                              <span className="flex items-center gap-1 text-[11px] font-medium app-text-muted tabular-nums">
+                              <span className="font-signage flex items-center gap-1 text-[11px] font-medium app-text-muted">
                                 <Footprints className="h-3.5 w-3.5" />
                                 {formatDistance(route.totalWalkMeters)}
                               </span>
                             </div>
 
-                            {/* Timeline chips */}
                             <div className="flex flex-wrap items-center gap-1">
                               {(() => {
                                 let busIdx = 0;
@@ -1819,13 +1936,13 @@ export default function BusApp() {
                                         <span className="text-[10px] app-text-muted">→</span>
                                       )}
                                       {leg.type === 'walk' ? (
-                                        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold app-walk-pill">
+                                        <span className="font-signage inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold app-walk-pill">
                                           <Footprints className="h-3 w-3" />
                                           {leg.durationMinutes}m
                                         </span>
                                       ) : (
                                         <span
-                                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-extrabold text-white"
+                                          className="font-signage inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold text-white"
                                           style={{ backgroundColor: color }}
                                         >
                                           <Bus className="h-3 w-3" />
@@ -1839,63 +1956,95 @@ export default function BusApp() {
                             </div>
                           </button>
 
-                          {/* Expanded leg details */}
+                          {/* Visual Vertical Transit Stepper */}
                           {isSelected && (
-                            <div className="flex flex-col gap-2 border-t app-border px-3 py-2.5">
+                            <div className="border-t app-border px-3 py-3">
                               {(() => {
                                 let busIdx = 0;
-                                return route.legs.map((leg, idx) => {
-                                  const color =
-                                    leg.type === 'bus'
-                                      ? ROUTE_COLORS[busIdx++ % ROUTE_COLORS.length]
-                                      : undefined;
-                                  return (
-                                    <div key={idx} className="flex items-start gap-2.5 text-xs">
-                                      {leg.type === 'walk' ? (
-                                        <>
-                                          <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full app-walk-pill">
-                                            <Footprints className="h-3.5 w-3.5" />
-                                          </span>
-                                          <div className="min-w-0 flex-1">
-                                            <p className="font-semibold">
-                                              Caminhe {formatDistance(leg.distanceMeters)} ({leg.durationMinutes} min)
-                                            </p>
-                                            <p className="truncate text-[11px] app-text-muted">
-                                              Até {leg.toLabel}
-                                            </p>
+                                return (
+                                  <ol className="flex flex-col">
+                                    {route.legs.map((leg, idx) => {
+                                      const isLast = idx === route.legs.length - 1;
+                                      const busColor =
+                                        leg.type === 'bus'
+                                          ? ROUTE_COLORS[busIdx++ % ROUTE_COLORS.length]
+                                          : undefined;
+                                      return (
+                                        <li key={idx} className="flex gap-3">
+                                          {/* Vertical timeline rail */}
+                                          <div className="flex flex-col items-center">
+                                            {leg.type === 'walk' ? (
+                                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full app-walk-pill">
+                                                <Footprints className="h-3 w-3" />
+                                              </span>
+                                            ) : (
+                                              <span
+                                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white shadow-sm"
+                                                style={{ backgroundColor: busColor }}
+                                              >
+                                                <Bus className="h-3 w-3" />
+                                              </span>
+                                            )}
+                                            {!isLast &&
+                                              (leg.type === 'walk' ? (
+                                                <span className="my-1 min-h-[24px] w-0 flex-1 border-l-2 border-dotted border-slate-400/70" />
+                                              ) : (
+                                                <span
+                                                  className="my-1 min-h-[30px] w-1 flex-1 rounded-full"
+                                                  style={{ backgroundColor: busColor }}
+                                                />
+                                              ))}
                                           </div>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <span
-                                            className="mt-0.5 inline-flex h-6 min-w-[38px] shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-extrabold text-white"
-                                            style={{ backgroundColor: color }}
-                                          >
-                                            {leg.sgl}
-                                          </span>
-                                          <div className="min-w-0 flex-1">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                              <p className="font-semibold">
-                                                Linha {leg.sgl} · ~{leg.estimatedMinutes} min ({leg.stopCount} paradas)
-                                              </p>
-                                              {leg.livePrevText && (
-                                                <span className="rounded-full px-2 py-0.5 text-[10px] font-bold app-badge-direct">
-                                                  Ao vivo: {leg.livePrevText}
-                                                </span>
-                                              )}
-                                            </div>
-                                            <p className="truncate text-[11px] app-text-muted">
-                                              Embarque: {leg.boardStop.nome}
-                                            </p>
-                                            <p className="truncate text-[11px] app-text-muted">
-                                              Desembarque: {leg.alightStop.nome}
-                                            </p>
+
+                                          {/* Step content */}
+                                          <div className={`min-w-0 flex-1 ${isLast ? 'pb-0.5' : 'pb-3'}`}>
+                                            {leg.type === 'walk' ? (
+                                              <>
+                                                <p className="text-xs font-semibold">
+                                                  Caminhe {formatDistance(leg.distanceMeters)}{' '}
+                                                  <span className="font-signage app-text-muted">
+                                                    ({leg.durationMinutes} min)
+                                                  </span>
+                                                </p>
+                                                <p className="truncate text-[11px] app-text-muted">
+                                                  Até {leg.toLabel}
+                                                </p>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <span
+                                                    className="font-signage rounded px-1.5 py-0.5 text-[11px] font-bold text-white"
+                                                    style={{ backgroundColor: busColor }}
+                                                  >
+                                                    {leg.sgl}
+                                                  </span>
+                                                  <span className="font-signage text-xs font-semibold">
+                                                    ~{leg.estimatedMinutes} min · {leg.stopCount}{' '}
+                                                    paradas
+                                                  </span>
+                                                  {leg.livePrevText && (
+                                                    <span className="rounded-full px-2 py-0.5 text-[10px] font-bold app-badge-direct">
+                                                      Ao vivo: {leg.livePrevText}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <p className="mt-0.5 truncate text-[11px] app-text-muted">
+                                                  <strong className="font-semibold">Embarque:</strong>{' '}
+                                                  {leg.boardStop.nome}
+                                                </p>
+                                                <p className="truncate text-[11px] app-text-muted">
+                                                  <strong className="font-semibold">Desembarque:</strong>{' '}
+                                                  {leg.alightStop.nome}
+                                                </p>
+                                              </>
+                                            )}
                                           </div>
-                                        </>
-                                      )}
-                                    </div>
-                                  );
-                                });
+                                        </li>
+                                      );
+                                    })}
+                                  </ol>
+                                );
                               })()}
                             </div>
                           )}
@@ -1913,7 +2062,7 @@ export default function BusApp() {
             {activeTab === 'favoritos' && (
               <div className="p-3">
                 {favorites.length === 0 ? (
-                  <div className="rounded-2xl border app-border app-subtle p-6 text-center">
+                  <div className="rounded-2xl app-subtle p-6 text-center">
                     <Star className="mx-auto mb-2 h-6 w-6 app-text-muted" />
                     <p className="text-sm font-semibold">Nenhum favorito ainda</p>
                     <p className="mt-1 text-xs app-text-muted">
@@ -1921,12 +2070,9 @@ export default function BusApp() {
                     </p>
                   </div>
                 ) : (
-                  <ul className="flex flex-col gap-2">
+                  <ul className="divide-y app-border overflow-hidden rounded-xl border app-surface">
                     {favorites.map((fav) => (
-                      <li
-                        key={`${fav.type}-${fav.cod}`}
-                        className="flex items-center gap-2 rounded-xl border app-border app-surface p-2"
-                      >
+                      <li key={`${fav.type}-${fav.cod}`} className="flex items-center gap-2 p-2">
                         <button
                           type="button"
                           onClick={() => {
@@ -1949,7 +2095,7 @@ export default function BusApp() {
                               <MapPin className="h-4 w-4" />
                             </span>
                           ) : (
-                            <span className="inline-flex min-w-[46px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-extrabold app-accent-bg">
+                            <span className="font-signage inline-flex min-w-[46px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-bold app-accent-bg">
                               {fav.sgl}
                             </span>
                           )}

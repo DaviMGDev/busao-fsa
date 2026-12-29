@@ -194,12 +194,36 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
       source: 'stops-src',
       paint: {
         'circle-radius': [
-          'case',
-          ['boolean', ['get', 'selected'], false],
-          9.5,
-          ['boolean', ['get', 'lineMode'], false],
-          5.5,
-          6.5,
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          11,
+          [
+            'case',
+            ['boolean', ['get', 'selected'], false],
+            7.5,
+            ['boolean', ['get', 'lineMode'], false],
+            2.2,
+            3.5,
+          ],
+          13,
+          [
+            'case',
+            ['boolean', ['get', 'selected'], false],
+            8.5,
+            ['boolean', ['get', 'lineMode'], false],
+            3.5,
+            5,
+          ],
+          15,
+          [
+            'case',
+            ['boolean', ['get', 'selected'], false],
+            9.5,
+            ['boolean', ['get', 'lineMode'], false],
+            6,
+            6.5,
+          ],
         ],
         'circle-color': [
           'case',
@@ -213,6 +237,8 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
           'case',
           ['boolean', ['get', 'selected'], false],
           3,
+          ['boolean', ['get', 'lineMode'], false],
+          1.8,
           2.2,
         ],
         'circle-stroke-color': [
@@ -222,6 +248,15 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
           ['boolean', ['get', 'lineMode'], false],
           isDark ? '#10b981' : '#047857',
           '#ffffff',
+        ],
+        'circle-opacity': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          11,
+          ['case', ['boolean', ['get', 'selected'], false], 1, 0.72],
+          14,
+          1,
         ],
       },
     });
@@ -658,7 +693,7 @@ export default function BusMap({
     const isDesktop = window.innerWidth >= 768;
     map.fitBounds(bounds as LngLatBoundsLike, {
       padding: isDesktop
-        ? { top: 96, bottom: 56, left: 470, right: 72 }
+        ? { top: 76, bottom: 56, left: 452, right: 72 }
         : { top: 120, bottom: Math.round(window.innerHeight * 0.48), left: 32, right: 32 },
       maxZoom: 15.5,
       duration: 700,

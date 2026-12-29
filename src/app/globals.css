@@ -1,23 +1,28 @@
 @import "tailwindcss";
 @import "maplibre-gl/dist/maplibre-gl.css";
 
+@theme inline {
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-signage: var(--font-space-grotesk), var(--font-plus-jakarta), ui-sans-serif, sans-serif;
+}
+
 :root {
   --surface-light: #ffffff;
-  --surface-dark: #0b1215;
-  --surface-elevated-light: rgba(255, 255, 255, 0.94);
-  --surface-elevated-dark: rgba(15, 24, 29, 0.92);
-  --surface-subtle-light: #f4f7f6;
-  --surface-subtle-dark: #152228;
-  --surface-hover-light: #e8efed;
-  --surface-hover-dark: #1d2e36;
-  --text-primary-light: #0b1714;
-  --text-primary-dark: #f1f7f5;
-  --text-secondary-light: #455852;
-  --text-secondary-dark: #9cb0aa;
-  --border-light: rgba(11, 23, 20, 0.1);
-  --border-dark: rgba(241, 247, 245, 0.11);
-  --border-strong-light: rgba(11, 23, 20, 0.18);
-  --border-strong-dark: rgba(241, 247, 245, 0.2);
+  --surface-dark: #090e11;
+  --surface-elevated-light: rgba(255, 255, 255, 0.96);
+  --surface-elevated-dark: rgba(13, 19, 24, 0.94);
+  --surface-subtle-light: #f4f5f2;
+  --surface-subtle-dark: #131d24;
+  --surface-hover-light: #eaece7;
+  --surface-hover-dark: #1b2831;
+  --text-primary-light: #0d1512;
+  --text-primary-dark: #f2f6f4;
+  --text-secondary-light: #4a5953;
+  --text-secondary-dark: #97a8a2;
+  --border-light: rgba(13, 21, 18, 0.08);
+  --border-dark: rgba(242, 246, 244, 0.1);
+  --border-strong-light: rgba(13, 21, 18, 0.16);
+  --border-strong-dark: rgba(242, 246, 244, 0.18);
   --accent-light: #047857;
   --accent-dark: #10b981;
   --accent-fg-light: #ffffff;
@@ -193,6 +198,12 @@ body {
   width: 100vw;
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
+}
+
+.font-signage {
+  font-family: var(--font-space-grotesk), var(--font-plus-jakarta), ui-sans-serif, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 .app-surface {
