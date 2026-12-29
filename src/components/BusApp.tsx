@@ -66,7 +66,7 @@ const BusMap = dynamic(() => import('./BusMap'), {
 
 type MainTab = 'paradas' | 'linhas' | 'rotas' | 'favoritos';
 type LineSubTab = 'aovivo' | 'horarios';
-type SheetSnap = 'peek' | 'half' | 'full';
+type SheetSnap = 'closed' | 'half' | 'full';
 type PlaceField = 'origin' | 'destination';
 
 interface SelectedPlace {
@@ -115,7 +115,7 @@ export default function BusApp() {
   const [theme, setTheme] = useState<ResolvedTheme>('light');
   const [activeTab, setActiveTab] = useState<MainTab>('paradas');
   const [lineSubTab, setLineSubTab] = useState<LineSubTab>('aovivo');
-  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('half');
+  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('closed');
   const dragStartYRef = useRef<number | null>(null);
 
   // Global lines data
@@ -331,7 +331,7 @@ export default function BusApp() {
       setSelectedRouteId(null);
       setSelectedStop(stop);
       setActiveTab('paradas');
-      setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
+      setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
       setCountdown(REFRESH_INTERVAL_SEC);
       triggerFly(stop.lat, stop.lon, 15.8);
       fetchStopDetails(stop.cod, accessibleOnly, false);
@@ -380,7 +380,7 @@ export default function BusApp() {
     setActiveTab('linhas');
     setLineSubTab('aovivo');
     setSearchFocused(false);
-    setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
+    setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
     setLoadingLineDetails(true);
     setLineDetailsError(null);
     setLineDetails(null);
@@ -504,7 +504,7 @@ export default function BusApp() {
     setSelectedStop(null);
     setStopDetails(null);
     setActiveTab('rotas');
-    setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
+    setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
     try {
       const params = new URLSearchParams({
         oLat: String(origin.lat),
@@ -690,7 +690,7 @@ export default function BusApp() {
 
   // Mobile sheet drag & tap handlers
   const cycleSheet = () => {
-    setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev === 'half' ? 'full' : 'peek'));
+    setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev === 'half' ? 'full' : 'closed'));
   };
 
   const handleDragStart = (e: React.PointerEvent) => {
@@ -705,22 +705,22 @@ export default function BusApp() {
       cycleSheet();
       return;
     }
-    if (deltaY < -40) setSheetSnap((prev) => (prev === 'peek' ? 'half' : 'full'));
-    else if (deltaY > 40) setSheetSnap((prev) => (prev === 'full' ? 'half' : 'peek'));
+    if (deltaY < -40) setSheetSnap((prev) => (prev === 'closed' ? 'half' : 'full'));
+    else if (deltaY > 40) setSheetSnap((prev) => (prev === 'full' ? 'half' : 'closed'));
   };
 
-  const sheetHeightClass =
-    sheetSnap === 'peek'
-      ? 'h-[124px]'
+  const sheetPanelClass =
+    sheetSnap === 'closed'
+      ? 'max-h-0 opacity-0 pointer-events-none'
       : sheetSnap === 'half'
-        ? 'h-[46dvh]'
-        : 'h-[84dvh]';
+        ? 'max-h-[46dvh] opacity-100'
+        : 'max-h-[76dvh] opacity-100';
 
   const mobileGpsBottom =
-    sheetSnap === 'peek'
-      ? 'bottom-[136px]'
+    sheetSnap === 'closed'
+      ? 'bottom-[76px]'
       : sheetSnap === 'half'
-        ? 'bottom-[calc(46dvh+12px)]'
+        ? 'bottom-[calc(46dvh+74px)]'
         : 'hidden';
 
   // Reusable omni-search bar rendered inside desktop sidebar or mobile top bar
@@ -1004,9 +1004,9 @@ export default function BusApp() {
         </div>
       )}
 
-      {/* Bottom-Right Map Controls (GPS + Zoom In/Out on Desktop; GPS above sheet on Mobile) */}
+      {/* Bottom-Right Map Controls (GPS + Zoom In/Out on Desktop; GPS above fixed bar/sheet on Mobile) */}
       <div
-        className={`fixed right-3 z-20 flex items-end gap-2 md:bottom-9 md:right-4 ${mobileGpsBottom} md:flex`}
+        className={`fixed right-3 z-20 flex items-end gap-2 transition-[bottom] duration-300 ease-out md:bottom-9 md:right-4 ${mobileGpsBottom} md:flex`}
       >
         {/* Desktop contextual live pill beside bottom-right controls */}
         {hasLiveTarget && (
@@ -1086,30 +1086,21 @@ export default function BusApp() {
         </div>
       )}
 
-      {/* Unified Desktop Sidebar / Mobile Draggable Bottom Sheet */}
+      {/* Unified Desktop Sidebar / Mobile Fixed Bottom Bar + Slide-up Sheet */}
       <aside
         aria-label="Painel de paradas, linhas, rotas e favoritos"
-        className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border-t shadow-2xl app-glass transition-[height] duration-300 ease-out md:bottom-4 md:left-4 md:right-auto md:top-4 md:h-auto md:w-[400px] md:rounded-2xl md:border lg:w-[420px] ${sheetHeightClass}`}
+        className="fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border-t shadow-2xl app-glass md:bottom-4 md:left-4 md:right-auto md:top-4 md:h-auto md:w-[400px] md:rounded-2xl md:border lg:w-[420px]"
       >
         {/* Desktop Integrated Search Header */}
-        <div className="hidden shrink-0 md:block">{renderSearchBar(false)}</div>
+        <div className="hidden shrink-0 md:order-1 md:block">{renderSearchBar(false)}</div>
 
-        {/* Mobile drag pill */}
-        <button
-          type="button"
-          onPointerDown={handleDragStart}
-          onPointerUp={handleDragEnd}
-          aria-label="Arraste ou toque para ajustar a altura do painel"
-          className="flex min-h-[32px] w-full shrink-0 touch-none items-center justify-center md:hidden cursor-grab active:cursor-grabbing"
-        >
-          <span className="h-1.5 w-11 rounded-full bg-current opacity-25" />
-        </button>
-
-        {/* Accessible 4-Tab Bar */}
+        {/* Accessible 4-Tab Bar (fixed at bottom on mobile, below search on desktop) */}
         <div
           role="tablist"
           aria-label="Seções do Busão FSA"
-          className="grid shrink-0 grid-cols-4 border-b app-border"
+          className={`order-2 grid shrink-0 grid-cols-4 app-border pb-[env(safe-area-inset-bottom)] md:order-2 md:border-t-0 md:border-b md:pb-0 ${
+            sheetSnap === 'closed' ? 'border-t-0' : 'border-t'
+          }`}
         >
           {(
             [
@@ -1128,8 +1119,19 @@ export default function BusApp() {
                 role="tab"
                 aria-selected={selected}
                 onClick={() => {
-                  setActiveTab(id);
-                  if (sheetSnap === 'peek') setSheetSnap('half');
+                  const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+                  if (isMobile) {
+                    if (sheetSnap === 'closed') {
+                      setActiveTab(id);
+                      setSheetSnap('half');
+                    } else if (activeTab === id) {
+                      setSheetSnap('closed');
+                    } else {
+                      setActiveTab(id);
+                    }
+                  } else {
+                    setActiveTab(id);
+                  }
                 }}
                 className={`flex h-[52px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold leading-none transition md:h-11 md:flex-row md:gap-1.5 md:text-xs cursor-pointer ${
                   selected ? '' : 'app-text-muted hover:opacity-80'
@@ -1142,8 +1144,23 @@ export default function BusApp() {
           })}
         </div>
 
-        {/* Scrollable Content */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] custom-scroll">
+        {/* Expandable Sheet Panel (slides up above fixed bottom bar on mobile; always open on desktop) */}
+        <div
+          className={`order-1 flex min-h-0 flex-col overflow-hidden transition-[max-height,opacity] duration-300 ease-out md:order-3 md:max-h-none md:flex-1 md:opacity-100 md:pointer-events-auto ${sheetPanelClass}`}
+        >
+          {/* Mobile drag pill */}
+          <button
+            type="button"
+            onPointerDown={handleDragStart}
+            onPointerUp={handleDragEnd}
+            aria-label="Arraste ou toque para ajustar a altura do painel"
+            className="flex min-h-[32px] w-full shrink-0 touch-none items-center justify-center md:hidden cursor-grab active:cursor-grabbing"
+          >
+            <span className="h-1.5 w-11 rounded-full bg-current opacity-25" />
+          </button>
+
+          {/* Scrollable Content */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 custom-scroll">
           {/* PARADAS TAB */}
           <div role="tabpanel" aria-labelledby="tab-paradas" hidden={activeTab !== 'paradas'}>
             {activeTab === 'paradas' && (
@@ -1302,7 +1319,7 @@ export default function BusApp() {
                       type="button"
                       onClick={() => {
                         setActiveTab('rotas');
-                        if (sheetSnap === 'peek') setSheetSnap('half');
+                        if (sheetSnap === 'closed') setSheetSnap('half');
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl app-subtle px-3 py-2.5 text-left transition app-hover cursor-pointer"
                     >
@@ -1706,7 +1723,7 @@ export default function BusApp() {
                         type="button"
                         onClick={() => {
                           setPickMode('origin');
-                          setSheetSnap('peek');
+                          setSheetSnap('closed');
                         }}
                         title="Escolher origem no mapa"
                         aria-label="Escolher origem no mapa"
@@ -1735,7 +1752,7 @@ export default function BusApp() {
                         type="button"
                         onClick={() => {
                           setPickMode('destination');
-                          setSheetSnap('peek');
+                          setSheetSnap('closed');
                         }}
                         title="Escolher destino no mapa"
                         aria-label="Escolher destino no mapa"
@@ -2126,6 +2143,7 @@ export default function BusApp() {
                 )}
               </div>
             )}
+          </div>
           </div>
         </div>
       </aside>
