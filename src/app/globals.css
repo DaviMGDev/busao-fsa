@@ -368,3 +368,42 @@ body {
     opacity: 0;
   }
 }
+
+/* Leaflet 2D fallback refinements (only loaded when WebGL is unavailable) */
+.leaflet-container {
+  font-family: inherit;
+  background-color: var(--surface-subtle);
+}
+
+[data-map-theme="dark"] .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+}
+
+.leaflet-control-zoom {
+  display: none !important;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background-color: var(--surface-elevated) !important;
+  color: var(--text-secondary) !important;
+  backdrop-filter: blur(8px);
+  border-radius: 8px 0 0 0;
+  padding: 2px 6px !important;
+}
+
+.leaflet-control-attribution a {
+  color: var(--accent) !important;
+}
+
+.leaflet-popup-content-wrapper {
+  background-color: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+}
+
+.leaflet-popup-tip {
+  background-color: var(--surface);
+}
