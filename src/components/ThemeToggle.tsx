@@ -111,7 +111,7 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
       {mounted && resolved === 'dark' ? (
         <Sun className="h-[18px] w-[18px] text-amber-400" aria-hidden="true" />
       ) : (
-        <Moon className="h-[18px] w-[18px] text-slate-600 dark:text-slate-300" aria-hidden="true" />
+        <Moon className="h-[18px] w-[18px]" aria-hidden="true" />
       )}
     </button>
   );

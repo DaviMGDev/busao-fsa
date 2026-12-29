@@ -29,12 +29,9 @@ interface BusMapProps {
   onMapReady?: (actions: { zoomIn: () => void; zoomOut: () => void }) => void;
 }
 
-const TILE_LIGHT =
-  'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-const TILE_DARK =
-  'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const TILE_OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const TILE_ATTR =
-  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>';
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
 
 function escapeHtml(text: string): string {
   return text
@@ -127,10 +124,9 @@ export default function BusMap({
       preferCanvas: true,
     });
 
-    const tile = L.tileLayer(theme === 'dark' ? TILE_DARK : TILE_LIGHT, {
+    const tile = L.tileLayer(TILE_OSM, {
       attribution: TILE_ATTR,
       maxZoom: 19,
-      subdomains: 'abcd',
     }).addTo(map);
 
     routeLayerRef.current = L.layerGroup().addTo(map);
@@ -157,13 +153,6 @@ export default function BusMap({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Switch tile layer when theme changes
-  useEffect(() => {
-    const tile = tileRef.current;
-    if (!tile) return;
-    tile.setUrl(theme === 'dark' ? TILE_DARK : TILE_LIGHT);
-  }, [theme]);
 
   // Render search center and user GPS dot
   useEffect(() => {
@@ -346,6 +335,7 @@ export default function BusMap({
   return (
     <div
       ref={containerRef}
+      data-map-theme={theme}
       className="h-full w-full"
       aria-label="Mapa interativo do transporte coletivo de Feira de Santana"
     />

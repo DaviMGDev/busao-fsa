@@ -651,7 +651,9 @@ export default function BusApp() {
               aria-hidden="true"
             />
             <input
-              type="search"
+              type="text"
+              inputMode="search"
+              enterKeyHint="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onFocus={() => setSearchFocused(true)}
@@ -662,7 +664,7 @@ export default function BusApp() {
                   (e.target as HTMLInputElement).blur();
                 }
               }}
-              placeholder="Buscar linha (ex: 088, UEFS)…"
+              placeholder="Buscar linha (ex: 003)…"
               aria-label="Buscar linha de ônibus"
               className="h-10 w-full rounded-xl border app-border app-subtle pl-8 pr-8 text-sm outline-none transition focus:border-emerald-500"
             />
@@ -842,7 +844,7 @@ export default function BusApp() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-[116px] z-50 -translate-x-1/2 rounded-full bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur md:top-6"
+          className="pointer-events-none fixed left-1/2 top-[120px] z-50 -translate-x-1/2 rounded-full bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur md:bottom-5 md:left-auto md:right-5 md:top-auto md:translate-x-0"
         >
           {toast}
         </div>
