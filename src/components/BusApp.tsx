@@ -43,6 +43,7 @@ import type {
 } from '@/lib/types';
 import type { MapFlyTarget } from './BusMap';
 import LandmarkChips from './LandmarkChips';
+import MobileRoutePicker, { type RecentPlace } from './MobileRoutePicker';
 import SearchBar from './SearchBar';
 import FavoritesTab from './tabs/FavoritesTab';
 import LinesTab from './tabs/LinesTab';
@@ -82,6 +83,7 @@ const TAB_ITEMS: Array<{ id: MainTab; label: string; icon: typeof MapPin }> = [
 
 const REFRESH_INTERVAL_SEC = 15;
 const FAVORITES_KEY = 'busao_fsa_favorites_v1';
+const RECENT_PLACES_KEY = 'busao_fsa_recent_places_v1';
 
 export default function BusApp() {
   const isDesktop = useIsDesktop();
@@ -154,6 +156,10 @@ export default function BusApp() {
   const [routeOrigin, setRouteOrigin] = useState<SelectedPlace | null>(null);
   const [routeDest, setRouteDest] = useState<SelectedPlace | null>(null);
   const [activePlaceField, setActivePlaceField] = useState<PlaceField | null>(null);
+  const [mobileRoutePickerOpen, setMobileRoutePickerOpen] = useState(false);
+  const [mobilePickerInitialField, setMobilePickerInitialField] = useState<PlaceField>('destination');
+  const [mobilePickerField, setMobilePickerField] = useState<PlaceField>('destination');
+  const [recentPlaces, setRecentPlaces] = useState<RecentPlace[]>([]);
   const [placeSuggestions, setPlaceSuggestions] = useState<GeocodedPlace[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
   const [pickMode, setPickMode] = useState<PlaceField | null>(null);
@@ -179,7 +185,7 @@ export default function BusApp() {
     setFlyTarget({ lat, lon, zoom, nonce: flyNonceRef.current });
   }, []);
 
-  // Favorites persistence
+  // Favorites & recent places persistence
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(FAVORITES_KEY);
@@ -187,10 +193,68 @@ export default function BusApp() {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) setFavorites(parsed);
       }
+      const rawRecents = window.localStorage.getItem(RECENT_PLACES_KEY);
+      if (rawRecents) {
+        const parsedRecents = JSON.parse(rawRecents);
+        if (Array.isArray(parsedRecents)) setRecentPlaces(parsedRecents);
+      }
     } catch {
       // ignore
     }
   }, []);
+
+  const addRecentPlace = useCallback(
+    (place: { label: string; subtitle?: string; lat: number; lon: number }) => {
+      const key = normalizeSearch(place.label);
+      setRecentPlaces((prev) => {
+        const next: RecentPlace[] = [
+          {
+            id: `${key}-${place.lat.toFixed(4)}-${place.lon.toFixed(4)}`,
+            label: place.label,
+            subtitle: place.subtitle || 'Feira de Santana, BA',
+            lat: place.lat,
+            lon: place.lon,
+          },
+          ...prev.filter((item) => normalizeSearch(item.label) !== key),
+        ].slice(0, 8);
+        try {
+          window.localStorage.setItem(RECENT_PLACES_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const clearRecentPlaces = useCallback(() => {
+    setRecentPlaces([]);
+    try {
+      window.localStorage.removeItem(RECENT_PLACES_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const openMobileRoutePicker = useCallback(
+    (preferredField?: PlaceField) => {
+      let field: PlaceField = preferredField ?? (routeOrigin ? 'destination' : 'origin');
+      if (!preferredField && !routeOrigin && userLocation) {
+        setRouteOrigin({
+          lat: userLocation.lat,
+          lon: userLocation.lon,
+          label: 'Minha localização',
+        });
+        setOriginText('Minha localização');
+        field = 'destination';
+      }
+      setMobilePickerInitialField(field);
+      setMobilePickerField(field);
+      setMobileRoutePickerOpen(true);
+    },
+    [routeOrigin, userLocation]
+  );
 
   const persistFavorites = useCallback((next: FavoriteItem[]) => {
     setFavorites(next);
@@ -472,10 +536,16 @@ export default function BusApp() {
     refreshLineVehicles,
   ]);
 
-  // Debounced geocoding suggestions
-  const activeQueryText = activePlaceField === 'origin' ? originText : destText;
+  // Debounced geocoding suggestions (works for both desktop inline inputs and mobile full-screen picker)
+  const effectivePlaceField = mobileRoutePickerOpen ? mobilePickerField : activePlaceField;
+  const activeQueryText = effectivePlaceField === 'origin' ? originText : destText;
   useEffect(() => {
-    if (!activePlaceField) return;
+    if (!effectivePlaceField) return;
+    if (mobileRoutePickerOpen && !activeQueryText.trim()) {
+      setPlaceSuggestions([]);
+      setLoadingSuggestions(false);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       setLoadingSuggestions(true);
@@ -487,12 +557,12 @@ export default function BusApp() {
       } finally {
         if (!cancelled) setLoadingSuggestions(false);
       }
-    }, 260);
+    }, 240);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activePlaceField, activeQueryText]);
+  }, [effectivePlaceField, activeQueryText, mobileRoutePickerOpen]);
 
   const handlePlanRoute = useCallback(async (origin: SelectedPlace, dest: SelectedPlace) => {
     setPlanningRoute(true);
@@ -710,6 +780,10 @@ export default function BusApp() {
   const handleTabClick = (id: MainTab) => {
     if (isDesktop) {
       setActiveTab(id);
+      return;
+    }
+    if (id === 'rotas' && sheetSnap === 'closed' && plannedRoutes.length === 0) {
+      openMobileRoutePicker();
       return;
     }
     if (sheetSnap === 'closed') {
@@ -1078,8 +1152,11 @@ export default function BusApp() {
                   onSelectStop={handleSelectStop}
                   onOpenLine={openLineByCodeOrSigla}
                   onGoToRoutes={() => {
-                    setActiveTab('rotas');
-                    if (sheetSnap === 'closed') setSheetSnap('half');
+                    if (!isDesktop) {
+                      openMobileRoutePicker();
+                    } else {
+                      setActiveTab('rotas');
+                    }
                   }}
                   onRetryStops={() =>
                     fetchNearbyStops(searchCenter.lat, searchCenter.lon, searchOriginLabel, 1000)
@@ -1129,6 +1206,8 @@ export default function BusApp() {
             <div role="tabpanel" aria-labelledby="tab-rotas" hidden={activeTab !== 'rotas'}>
               {activeTab === 'rotas' && (
                 <RoutesTab
+                  isDesktop={isDesktop}
+                  onOpenMobilePicker={(field) => openMobileRoutePicker(field)}
                   originText={originText}
                   destText={destText}
                   onOriginTextChange={(v) => {
@@ -1157,6 +1236,7 @@ export default function BusApp() {
                       lon: place.lon,
                       label: place.label,
                     };
+                    addRecentPlace(place);
                     if (field === 'origin') {
                       setOriginText(place.label);
                       setRouteOrigin(picked);
@@ -1217,6 +1297,98 @@ export default function BusApp() {
           </div>
         </div>
       </aside>
+
+      {/* Mobile Full-Screen Route Picker (Uber/Google Maps style) */}
+      <MobileRoutePicker
+        open={mobileRoutePickerOpen}
+        initialField={mobilePickerInitialField}
+        activeField={mobilePickerField}
+        onActiveFieldChange={setMobilePickerField}
+        originText={originText}
+        destText={destText}
+        referenceCenter={userLocation ?? searchCenter}
+        recentPlaces={recentPlaces}
+        favoriteStops={favorites
+          .filter((f): f is Extract<FavoriteItem, { type: 'stop' }> => f.type === 'stop')
+          .map((f) => ({ cod: f.cod, nome: f.nome, lat: f.lat, lon: f.lon }))}
+        placeSuggestions={placeSuggestions}
+        loadingSuggestions={loadingSuggestions}
+        onOriginTextChange={(v) => {
+          setOriginText(v);
+          setRouteOrigin(null);
+        }}
+        onDestTextChange={(v) => {
+          setDestText(v);
+          setRouteDest(null);
+        }}
+        onClearOrigin={() => {
+          setOriginText('');
+          setRouteOrigin(null);
+        }}
+        onClearDest={() => {
+          setDestText('');
+          setRouteDest(null);
+        }}
+        onSwapEndpoints={() => {
+          const tmpText = originText;
+          const tmpPlace = routeOrigin;
+          setOriginText(destText);
+          setRouteOrigin(routeDest);
+          setDestText(tmpText);
+          setRouteDest(tmpPlace);
+        }}
+        onUseGpsForOrigin={() => {
+          handleUseGpsForOrigin();
+          if (routeDest) {
+            setMobileRoutePickerOpen(false);
+            setActiveTab('rotas');
+            setSheetSnap('half');
+          }
+        }}
+        onPickOnMap={(field) => {
+          setPickMode(field);
+          setMobileRoutePickerOpen(false);
+          setSheetSnap('closed');
+        }}
+        onSelectPlace={(field, place) => {
+          const picked: SelectedPlace = {
+            lat: place.lat,
+            lon: place.lon,
+            label: place.label,
+          };
+          addRecentPlace(place);
+
+          let nextOrigin = routeOrigin;
+          let nextDest = routeDest;
+          if (field === 'origin') {
+            setOriginText(place.label);
+            setRouteOrigin(picked);
+            nextOrigin = picked;
+          } else {
+            setDestText(place.label);
+            setRouteDest(picked);
+            nextDest = picked;
+            if (!nextOrigin && userLocation) {
+              const gpsOrigin: SelectedPlace = {
+                lat: userLocation.lat,
+                lon: userLocation.lon,
+                label: 'Minha localização',
+              };
+              setOriginText(gpsOrigin.label);
+              setRouteOrigin(gpsOrigin);
+              nextOrigin = gpsOrigin;
+            }
+          }
+
+          if (nextOrigin && nextDest) {
+            setMobileRoutePickerOpen(false);
+            setActiveTab('rotas');
+            setSheetSnap('half');
+          }
+        }}
+        onClearRecents={clearRecentPlaces}
+        onClose={() => setMobileRoutePickerOpen(false)}
+      />
     </div>
   );
 }

@@ -25,6 +25,8 @@ interface SelectedPlace {
 }
 
 interface RoutesTabProps {
+  isDesktop?: boolean;
+  onOpenMobilePicker?: (field: PlaceField) => void;
   originText: string;
   destText: string;
   onOriginTextChange: (v: string) => void;
@@ -69,6 +71,8 @@ const ROUTE_PRESETS: Array<{ label: string; o: SelectedPlace; d: SelectedPlace }
 ];
 
 export default function RoutesTab({
+  isDesktop = true,
+  onOpenMobilePicker,
   originText,
   destText,
   onOriginTextChange,
@@ -103,10 +107,74 @@ export default function RoutesTab({
     }
   };
 
+  const showMobileCompactHeader =
+    !isDesktop && (plannedRoutes.length > 0 || planningRoute || Boolean(routeError));
+
   return (
     <div className="flex flex-col gap-4 p-3">
-      {/* Planner Inputs Card */}
-      <div className="relative rounded-xl app-subtle p-2">
+      {/* Mobile Compact Route Header when results are displayed */}
+      {showMobileCompactHeader ? (
+        <div className="flex items-center gap-2 rounded-xl border app-border app-subtle p-1.5">
+          <button
+            type="button"
+            onClick={() => onOpenMobilePicker?.('destination')}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors duration-150 app-hover cursor-pointer"
+            aria-label="Editar origem ou destino da rota"
+          >
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+            <span className="truncate text-xs font-medium">
+              {originText || 'Origem'}
+            </span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 app-text-muted" strokeWidth={1.5} />
+            <span className="truncate text-xs font-medium">
+              {destText || 'Destino'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onSwapEndpoints}
+            aria-label="Inverter origem e destino"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border app-border app-card app-text-secondary transition-colors duration-150 app-hover cursor-pointer"
+          >
+            <ArrowUpDown className="h-4 w-4" strokeWidth={1.5} />
+          </button>
+        </div>
+      ) : !isDesktop ? (
+        <div className="relative rounded-xl app-subtle p-2">
+          <div className="flex flex-col gap-2 pr-11">
+            <button
+              type="button"
+              onClick={() => onOpenMobilePicker?.('origin')}
+              className="flex h-11 items-center gap-2 rounded-lg border app-border app-card px-3 text-left text-sm cursor-pointer"
+            >
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+              <span className={`truncate ${originText ? '' : 'app-text-muted'}`}>
+                {originText || 'Origem'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenMobilePicker?.('destination')}
+              className="flex h-11 items-center gap-2 rounded-lg border app-border app-card px-3 text-left text-sm cursor-pointer"
+            >
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600" aria-hidden="true" />
+              <span className={`truncate ${destText ? '' : 'app-text-muted'}`}>
+                {destText || 'Para onde?'}
+              </span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onSwapEndpoints}
+            aria-label="Inverter origem e destino"
+            className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg border app-border app-card app-text-secondary cursor-pointer"
+          >
+            <ArrowUpDown className="h-4 w-4" strokeWidth={1.5} />
+          </button>
+        </div>
+      ) : (
+        /* Desktop Inline Planner Inputs Card */
+        <div className="relative rounded-xl app-subtle p-2">
         <div className="flex flex-col gap-2 pr-11">
           {/* Origin */}
           <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5">
@@ -242,6 +310,7 @@ export default function RoutesTab({
           </div>
         )}
       </div>
+      )}
 
       {/* Empty State Presets */}
       {!planningRoute && plannedRoutes.length === 0 && !routeError && (

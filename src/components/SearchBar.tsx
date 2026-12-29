@@ -123,7 +123,7 @@ export default function SearchBar({
               if (target) activateEntry(target);
             }
           }}
-          placeholder="Buscar linha ou local"
+          placeholder="Linha ou local"
           aria-label="Buscar linha ou local em Feira de Santana"
           aria-expanded={showDropdown}
           aria-controls={compact ? 'search-listbox-mobile' : 'search-listbox-desktop'}
