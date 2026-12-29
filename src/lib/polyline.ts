@@ -155,11 +155,18 @@ export function slicePolylineBetweenStops(
     (pEnd.segIdx === pStart.segIdx && pEnd.t >= pStart.t);
   if (!forward) return null;
 
-  const raw: [number, number][] = [pStart.point];
+  const raw: [number, number][] = [];
+  if (pStart.distMeters > 15) {
+    raw.push(board);
+  }
+  raw.push(pStart.point);
   for (let i = pStart.segIdx + 1; i <= pEnd.segIdx; i++) {
     raw.push(points[i]);
   }
   raw.push(pEnd.point);
+  if (pEnd.distMeters > 15) {
+    raw.push(alight);
+  }
 
   // Deduplicate identical consecutive vertices
   const result: [number, number][] = [raw[0]];

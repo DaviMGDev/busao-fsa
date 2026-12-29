@@ -59,6 +59,12 @@ function formatWord(word: string, isFirst: boolean): string {
   const [, prefix, core, suffix] = match;
   if (!core) return word;
 
+  // Handle slash-joined tokens like "Noide/terminal"
+  if (core.includes('/')) {
+    const parts = core.split('/').map((p) => formatWord(p, true));
+    return `${prefix}${parts.join('/')}${suffix}`;
+  }
+
   // Handle hyphenated highways/codes like BR-324, BA-502, Km-2
   if (core.includes('-')) {
     const parts = core.split('-').map((p, idx) => {

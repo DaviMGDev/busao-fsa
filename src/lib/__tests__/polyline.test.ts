@@ -55,4 +55,13 @@ describe('slicePolylineBetweenStops', () => {
     );
     expect(sliced).toBeNull();
   });
+
+  it('connects seamlessly to board/alight stops when offset >15m from polyline', () => {
+    const board: [number, number] = [-12.2609, -38.965]; // ~100m south
+    const alight: [number, number] = [-12.245, -38.9491]; // ~100m east
+    const sliced = slicePolylineBetweenStops(lShaped, board, alight);
+    expect(sliced).not.toBeNull();
+    expect(sliced![0]).toEqual(board);
+    expect(sliced![sliced!.length - 1]).toEqual(alight);
+  });
 });

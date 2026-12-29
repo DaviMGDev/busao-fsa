@@ -14,6 +14,9 @@ describe('formatTransitName', () => {
       'Estação C. Alves Sentido Noide'
     );
     expect(formatTransitName('PONTO DA OI')).toBe('Ponto da OI');
+    expect(formatTransitName('JARDIM BRASIL VIA TERMINAL NOIDE/TERMINAL CENTRAL')).toBe(
+      'Jardim Brasil via Terminal Noide/Terminal Central'
+    );
   });
 
   it('preserves highways, Roman numerals and prepositions', () => {

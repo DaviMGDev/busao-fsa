@@ -179,7 +179,7 @@ export default function MobileRoutePicker({
               onKeyDown={(e) => handleInputKeyDown('origin', e)}
               placeholder="Origem"
               aria-label="Origem"
-              className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
+              className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none focus-visible:outline-none placeholder:text-[var(--text-muted)]"
             />
             {originText && (
               <button
@@ -212,7 +212,7 @@ export default function MobileRoutePicker({
               onKeyDown={(e) => handleInputKeyDown('destination', e)}
               placeholder="Para onde?"
               aria-label="Destino"
-              className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
+              className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none focus-visible:outline-none placeholder:text-[var(--text-muted)]"
             />
             {destText && (
               <button

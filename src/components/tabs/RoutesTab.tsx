@@ -177,7 +177,7 @@ export default function RoutesTab({
         <div className="relative rounded-xl app-subtle p-2">
         <div className="flex flex-col gap-2 pr-11">
           {/* Origin */}
-          <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5">
+          <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5 transition-colors duration-150 focus-within:border-[var(--accent)]">
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--accent)]"
               aria-hidden="true"
@@ -224,7 +224,7 @@ export default function RoutesTab({
           </div>
 
           {/* Destination */}
-          <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5">
+          <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5 transition-colors duration-150 focus-within:border-[var(--accent)]">
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600"
               aria-hidden="true"
