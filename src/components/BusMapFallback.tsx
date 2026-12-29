@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { FSA_CENTER, ROUTE_COLORS } from '@/lib/fsa-places';
+import { formatTransitName } from '@/lib/format-transit';
 import type { BusMapProps } from './BusMap';
 
 const TILE_OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -53,14 +54,14 @@ function createPinIcon(text: string, bg: string, size = 30): L.DivIcon {
 
 function createStopIcon(selected: boolean, lineMode: boolean, isDark: boolean): L.DivIcon {
   const accent = isDark ? '#10b981' : '#047857';
-  const size = selected ? 18 : lineMode ? 11 : 13;
-  const bg = selected ? accent : lineMode ? '#ffffff' : '#0f766e';
+  const size = selected ? 16 : lineMode ? 10 : 12;
+  const bg = selected ? accent : lineMode ? (isDark ? '#1c1e20' : '#ffffff') : '#0f766e';
   const border = selected ? '#ffffff' : lineMode ? accent : '#ffffff';
   return L.divIcon({
     className: '',
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
-    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};border:2.5px solid ${border};box-shadow:0 2px 6px rgba(0,0,0,0.28);"></div>`,
+    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};border:2px solid ${border};box-shadow:0 2px 6px rgba(0,0,0,0.28);"></div>`,
   });
 }
 
@@ -77,6 +78,7 @@ export default function BusMapFallback({
   routeOrigin,
   routeDestination,
   pickMode,
+  sheetSnap = 'closed',
   flyTarget,
   fitNonce,
   onStopClick,
@@ -272,7 +274,10 @@ export default function BusMapFallback({
         icon: createStopIcon(selected, lineMode && !plannedRoute, isDark),
         zIndexOffset: selected ? 600 : 100,
       });
-      marker.bindTooltip(escapeHtml(stop.nome), { direction: 'top', offset: [0, -8] });
+      marker.bindTooltip(escapeHtml(formatTransitName(stop.nome)), {
+        direction: 'top',
+        offset: [0, -8],
+      });
       marker.on('click', (e) => {
         L.DomEvent.stopPropagation(e);
         onStopClickRef.current(stop);
@@ -298,7 +303,7 @@ export default function BusMapFallback({
       const title = escapeHtml(activeLineSigla || v.descricao || 'Ônibus');
       const prefix = escapeHtml(v.numVeicGestor || '—');
       const acess = v.acessivel
-        ? '<div style="margin-top:2px;color:#047857;font-weight:600;">♿ Veículo acessível</div>'
+        ? '<div style="margin-top:2px;color:var(--accent);font-weight:500;">Veículo acessível</div>'
         : '';
 
       L.marker([v.lat, v.lon], {
@@ -307,9 +312,8 @@ export default function BusMapFallback({
       })
         .bindPopup(
           `<div style="min-width:140px;font-size:12px;line-height:1.45;">
-            <div style="font-weight:700;font-size:14px;">Linha ${title}</div>
-            <div>Prefixo: <strong>${prefix}</strong></div>
-            <div>Itinerário: ${v.codItinerario}</div>
+            <div style="font-weight:600;font-size:13px;">Linha ${title}</div>
+            <div>Prefixo <strong>${prefix}</strong></div>
             ${acess}
           </div>`
         )
@@ -388,10 +392,12 @@ export default function BusMapFallback({
 
     if (coords.length < 2) return;
     const bounds = L.latLngBounds(coords);
-    const isDesktop = window.innerWidth >= 768;
+    const isDesktop = window.matchMedia('(min-width: 768px)').matches;
+    const mobileBottom =
+      sheetSnap === 'closed' ? 88 : Math.round(window.innerHeight * 0.48);
     map.fitBounds(bounds, {
       paddingTopLeft: isDesktop ? [452, 76] : [32, 120],
-      paddingBottomRight: isDesktop ? [72, 56] : [32, Math.round(window.innerHeight * 0.48)],
+      paddingBottomRight: isDesktop ? [72, 56] : [32, mobileBottom],
       maxZoom: 15.5,
       animate: true,
     });
@@ -406,7 +412,7 @@ export default function BusMapFallback({
         className="relative z-0 h-full w-full"
         aria-label="Mapa 2D interativo do transporte coletivo de Feira de Santana"
       />
-      <div className="pointer-events-none fixed left-3 top-[120px] z-[15] rounded-full border app-border app-glass px-2.5 py-1 text-[11px] font-semibold app-text-muted shadow-sm md:bottom-3 md:left-[452px] md:top-auto">
+      <div className="pointer-events-none fixed bottom-[68px] left-3 z-[15] rounded-lg border app-border app-panel px-2.5 py-1 text-xs font-medium app-text-muted md:bottom-4 md:left-[432px] lg:left-[452px]">
         Modo 2D (sem WebGL)
       </div>
     </div>

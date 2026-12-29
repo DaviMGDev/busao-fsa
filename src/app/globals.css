@@ -3,63 +3,89 @@
 
 @theme inline {
   --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
-  --font-signage: var(--font-space-grotesk), var(--font-plus-jakarta), ui-sans-serif, sans-serif;
+  --font-signage: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Light — Limestone / Chalk */
   --surface-light: #ffffff;
-  --surface-dark: #090e11;
-  --surface-elevated-light: rgba(255, 255, 255, 0.96);
-  --surface-elevated-dark: rgba(13, 19, 24, 0.94);
-  --surface-subtle-light: #f4f5f2;
-  --surface-subtle-dark: #131d24;
-  --surface-hover-light: #eaece7;
-  --surface-hover-dark: #1b2831;
-  --text-primary-light: #0d1512;
-  --text-primary-dark: #f2f6f4;
-  --text-secondary-light: #4a5953;
-  --text-secondary-dark: #97a8a2;
-  --border-light: rgba(13, 21, 18, 0.08);
-  --border-dark: rgba(242, 246, 244, 0.1);
-  --border-strong-light: rgba(13, 21, 18, 0.16);
-  --border-strong-dark: rgba(242, 246, 244, 0.18);
+  --surface-panel-light: #ffffff;
+  --surface-card-light: #ffffff;
+  --surface-canvas-light: #f6f6f4;
+  --surface-subtle-light: #f2f2ef;
+  --surface-hover-light: #e8e8e4;
+  --text-primary-light: #141514;
+  --text-secondary-light: #525451;
+  --text-muted-light: #6e716d;
+  --border-light: rgba(20, 21, 20, 0.08);
+  --border-strong-light: rgba(20, 21, 20, 0.16);
+  --shadow-panel-light: 0 4px 16px rgba(20, 21, 20, 0.08), 0 1px 2px rgba(20, 21, 20, 0.05);
+
+  /* Dark — Asphalt Graphite */
+  --surface-dark: #161718;
+  --surface-panel-dark: #161718;
+  --surface-card-dark: #1c1e20;
+  --surface-canvas-dark: #111213;
+  --surface-subtle-dark: #1e2022;
+  --surface-hover-dark: #272a2d;
+  --text-primary-dark: #f0f0ee;
+  --text-secondary-dark: #a4a6a2;
+  --text-muted-dark: #828580;
+  --border-dark: rgba(240, 240, 238, 0.09);
+  --border-strong-dark: rgba(240, 240, 238, 0.16);
+  --shadow-panel-dark: 0 8px 24px rgba(0, 0, 0, 0.36);
+
+  /* Accent */
   --accent-light: #047857;
   --accent-dark: #10b981;
   --accent-fg-light: #ffffff;
-  --accent-fg-dark: #042f2e;
-  --accent-soft-light: rgba(4, 120, 87, 0.11);
-  --accent-soft-dark: rgba(16, 185, 129, 0.16);
+  --accent-fg-dark: #052e23;
+  --accent-soft-light: rgba(4, 120, 87, 0.10);
+  --accent-soft-dark: rgba(16, 185, 129, 0.14);
   --accent-soft-fg-light: #065f46;
   --accent-soft-fg-dark: #6ee7b7;
-  --leg-walk-bg-light: #e2e8f0;
-  --leg-walk-bg-dark: #1e2f38;
-  --leg-walk-fg-light: #334155;
-  --leg-walk-fg-dark: #cbd5e1;
+
+  /* Semantic Status */
+  --leg-walk-bg-light: #ebebea;
+  --leg-walk-bg-dark: #252729;
+  --leg-walk-fg-light: #3f423e;
+  --leg-walk-fg-dark: #cfd1cd;
   --badge-transfer-bg-light: #e0f2fe;
-  --badge-transfer-bg-dark: rgba(56, 189, 248, 0.16);
+  --badge-transfer-bg-dark: rgba(56, 189, 248, 0.14);
   --badge-transfer-fg-light: #0369a1;
   --badge-transfer-fg-dark: #7dd3fc;
   --badge-direct-bg-light: #dcfce7;
-  --badge-direct-bg-dark: rgba(16, 185, 129, 0.18);
+  --badge-direct-bg-dark: rgba(16, 185, 129, 0.16);
   --badge-direct-fg-light: #166534;
   --badge-direct-fg-dark: #6ee7b7;
   --status-warn-bg-light: #fef3c7;
-  --status-warn-bg-dark: rgba(245, 158, 11, 0.18);
+  --status-warn-bg-dark: rgba(245, 158, 11, 0.14);
   --status-warn-fg-light: #92400e;
-  --status-warn-fg-dark: #fcd34d;
-  --scrollbar-track-light: #eef3f1;
-  --scrollbar-track-dark: #0b1215;
-  --scrollbar-thumb-light: #94a3b8;
-  --scrollbar-thumb-dark: #3b525c;
+  --status-warn-fg-dark: #fbbf24;
+  --status-error-bg-light: #fef2f2;
+  --status-error-bg-dark: rgba(229, 72, 77, 0.14);
+  --status-error-fg-light: #b91c1c;
+  --status-error-fg-dark: #f87171;
+  --status-error-border-light: rgba(185, 28, 28, 0.20);
+  --status-error-border-dark: rgba(248, 113, 113, 0.25);
+  --status-fav-light: #d97706;
+  --status-fav-dark: #f59e0b;
 
+  /* Active Defaults (Light) */
   --surface: var(--surface-light);
-  --surface-elevated: var(--surface-elevated-light);
+  --surface-panel: var(--surface-panel-light);
+  --surface-card: var(--surface-card-light);
+  --surface-canvas: var(--surface-canvas-light);
   --surface-subtle: var(--surface-subtle-light);
   --surface-hover: var(--surface-hover-light);
   --text-primary: var(--text-primary-light);
   --text-secondary: var(--text-secondary-light);
+  --text-muted: var(--text-muted-light);
   --border: var(--border-light);
   --border-strong: var(--border-strong-light);
+  --shadow-panel: var(--shadow-panel-light);
   --accent: var(--accent-light);
   --accent-fg: var(--accent-fg-light);
   --accent-soft: var(--accent-soft-light);
@@ -72,8 +98,12 @@
   --badge-direct-fg: var(--badge-direct-fg-light);
   --status-warn-bg: var(--status-warn-bg-light);
   --status-warn-fg: var(--status-warn-fg-light);
-  --scrollbar-track: var(--scrollbar-track-light);
-  --scrollbar-thumb: var(--scrollbar-thumb-light);
+  --status-error-bg: var(--status-error-bg-light);
+  --status-error-fg: var(--status-error-fg-light);
+  --status-error-border: var(--status-error-border-light);
+  --status-fav: var(--status-fav-light);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: var(--border-strong);
 
   color-scheme: light dark;
 }
@@ -81,13 +111,17 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --surface: var(--surface-dark);
-    --surface-elevated: var(--surface-elevated-dark);
+    --surface-panel: var(--surface-panel-dark);
+    --surface-card: var(--surface-card-dark);
+    --surface-canvas: var(--surface-canvas-dark);
     --surface-subtle: var(--surface-subtle-dark);
     --surface-hover: var(--surface-hover-dark);
     --text-primary: var(--text-primary-dark);
     --text-secondary: var(--text-secondary-dark);
+    --text-muted: var(--text-muted-dark);
     --border: var(--border-dark);
     --border-strong: var(--border-strong-dark);
+    --shadow-panel: var(--shadow-panel-dark);
     --accent: var(--accent-dark);
     --accent-fg: var(--accent-fg-dark);
     --accent-soft: var(--accent-soft-dark);
@@ -100,19 +134,24 @@
     --badge-direct-fg: var(--badge-direct-fg-dark);
     --status-warn-bg: var(--status-warn-bg-dark);
     --status-warn-fg: var(--status-warn-fg-dark);
-    --scrollbar-track: var(--scrollbar-track-dark);
-    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --status-error-bg: var(--status-error-bg-dark);
+    --status-error-fg: var(--status-error-fg-dark);
+    --status-error-border: var(--status-error-border-dark);
+    --status-fav: var(--status-fav-dark);
   }
 }
 
 @supports (color: light-dark(white, black)) {
   :root {
     --surface: light-dark(var(--surface-light), var(--surface-dark));
-    --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
+    --surface-panel: light-dark(var(--surface-panel-light), var(--surface-panel-dark));
+    --surface-card: light-dark(var(--surface-card-light), var(--surface-card-dark));
+    --surface-canvas: light-dark(var(--surface-canvas-light), var(--surface-canvas-dark));
     --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
     --surface-hover: light-dark(var(--surface-hover-light), var(--surface-hover-dark));
     --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
     --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
     --border: light-dark(var(--border-light), var(--border-dark));
     --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
@@ -127,21 +166,27 @@
     --badge-direct-fg: light-dark(var(--badge-direct-fg-light), var(--badge-direct-fg-dark));
     --status-warn-bg: light-dark(var(--status-warn-bg-light), var(--status-warn-bg-dark));
     --status-warn-fg: light-dark(var(--status-warn-fg-light), var(--status-warn-fg-dark));
-    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
-    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+    --status-error-bg: light-dark(var(--status-error-bg-light), var(--status-error-bg-dark));
+    --status-error-fg: light-dark(var(--status-error-fg-light), var(--status-error-fg-dark));
+    --status-error-border: light-dark(var(--status-error-border-light), var(--status-error-border-dark));
+    --status-fav: light-dark(var(--status-fav-light), var(--status-fav-dark));
   }
 }
 
 :root:has(> head > meta[name="color-scheme"][content="dark"]) {
   color-scheme: dark;
   --surface: var(--surface-dark);
-  --surface-elevated: var(--surface-elevated-dark);
+  --surface-panel: var(--surface-panel-dark);
+  --surface-card: var(--surface-card-dark);
+  --surface-canvas: var(--surface-canvas-dark);
   --surface-subtle: var(--surface-subtle-dark);
   --surface-hover: var(--surface-hover-dark);
   --text-primary: var(--text-primary-dark);
   --text-secondary: var(--text-secondary-dark);
+  --text-muted: var(--text-muted-dark);
   --border: var(--border-dark);
   --border-strong: var(--border-strong-dark);
+  --shadow-panel: var(--shadow-panel-dark);
   --accent: var(--accent-dark);
   --accent-fg: var(--accent-fg-dark);
   --accent-soft: var(--accent-soft-dark);
@@ -154,20 +199,26 @@
   --badge-direct-fg: var(--badge-direct-fg-dark);
   --status-warn-bg: var(--status-warn-bg-dark);
   --status-warn-fg: var(--status-warn-fg-dark);
-  --scrollbar-track: var(--scrollbar-track-dark);
-  --scrollbar-thumb: var(--scrollbar-thumb-dark);
+  --status-error-bg: var(--status-error-bg-dark);
+  --status-error-fg: var(--status-error-fg-dark);
+  --status-error-border: var(--status-error-border-dark);
+  --status-fav: var(--status-fav-dark);
 }
 
 :root:has(> head > meta[name="color-scheme"][content="light"]) {
   color-scheme: light;
   --surface: var(--surface-light);
-  --surface-elevated: var(--surface-elevated-light);
+  --surface-panel: var(--surface-panel-light);
+  --surface-card: var(--surface-card-light);
+  --surface-canvas: var(--surface-canvas-light);
   --surface-subtle: var(--surface-subtle-light);
   --surface-hover: var(--surface-hover-light);
   --text-primary: var(--text-primary-light);
   --text-secondary: var(--text-secondary-light);
+  --text-muted: var(--text-muted-light);
   --border: var(--border-light);
   --border-strong: var(--border-strong-light);
+  --shadow-panel: var(--shadow-panel-light);
   --accent: var(--accent-light);
   --accent-fg: var(--accent-fg-light);
   --accent-soft: var(--accent-soft-light);
@@ -180,18 +231,20 @@
   --badge-direct-fg: var(--badge-direct-fg-light);
   --status-warn-bg: var(--status-warn-bg-light);
   --status-warn-fg: var(--status-warn-fg-light);
-  --scrollbar-track: var(--scrollbar-track-light);
-  --scrollbar-thumb: var(--scrollbar-thumb-light);
+  --status-error-bg: var(--status-error-bg-light);
+  --status-error-fg: var(--status-error-fg-light);
+  --status-error-border: var(--status-error-border-light);
+  --status-fav: var(--status-fav-light);
 }
 
 html {
   accent-color: var(--accent);
-  background-color: var(--surface);
+  background-color: var(--surface-canvas);
   color: var(--text-primary);
 }
 
 body {
-  background-color: var(--surface);
+  background-color: var(--surface-canvas);
   color: var(--text-primary);
   margin: 0;
   height: 100dvh;
@@ -200,10 +253,17 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .font-signage {
-  font-family: var(--font-space-grotesk), var(--font-plus-jakarta), ui-sans-serif, sans-serif;
+  font-family: var(--font-signage);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 
 .app-surface {
@@ -211,12 +271,17 @@ body {
   color: var(--text-primary);
 }
 
+.app-panel,
 .app-glass {
-  background-color: var(--surface-elevated);
+  background-color: var(--surface-panel);
   color: var(--text-primary);
   border-color: var(--border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-panel);
+}
+
+.app-card {
+  background-color: var(--surface-card);
+  color: var(--text-primary);
 }
 
 .app-subtle {
@@ -228,8 +293,12 @@ body {
   background-color: var(--surface-hover);
 }
 
-.app-text-muted {
+.app-text-secondary {
   color: var(--text-secondary);
+}
+
+.app-text-muted {
+  color: var(--text-muted);
 }
 
 .app-border {
@@ -270,24 +339,35 @@ body {
   color: var(--status-warn-fg);
 }
 
-/* Accessible Tabs indicator via border pseudo-element (never color alone) */
-[role="tab"] {
+.app-badge-error {
+  background-color: var(--status-error-bg);
+  color: var(--status-error-fg);
+  border-color: var(--status-error-border);
+}
+
+.app-fav-active {
+  color: var(--status-fav);
+  fill: var(--status-fav);
+}
+
+/* Main navigation tabs indicator scoped exclusively to .main-tablist */
+.main-tablist [role="tab"] {
   position: relative;
 }
 
-[role="tab"][aria-selected="true"] {
+.main-tablist [role="tab"][aria-selected="true"] {
   color: var(--accent);
 }
 
-[role="tab"][aria-selected="true"]::after {
+.main-tablist [role="tab"][aria-selected="true"]::after {
   content: "";
   position: absolute;
-  inset: auto 10% 0;
-  border-block-end: 3px solid var(--accent);
-  border-radius: 3px 3px 0 0;
+  inset: auto 16% 0;
+  border-block-end: 2px solid var(--accent);
+  border-radius: 2px 2px 0 0;
 }
 
-/* Scrollbar styling (no transition on scrollbar-color) */
+/* Scrollbar styling */
 .custom-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -298,15 +378,15 @@ body {
     scrollbar-width: auto;
   }
   .custom-scroll::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 6px;
+    height: 6px;
   }
   .custom-scroll::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
     border-radius: 9999px;
   }
   .custom-scroll::-webkit-scrollbar-track {
-    background: var(--scrollbar-track);
+    background: transparent;
   }
 }
 
@@ -320,14 +400,13 @@ body {
 /* MapLibre refinements */
 .maplibregl-map {
   font-family: inherit;
-  background-color: var(--surface-subtle);
+  background-color: var(--surface-canvas);
 }
 
 .maplibregl-ctrl-attrib {
-  font-size: 10px !important;
-  background-color: var(--surface-elevated) !important;
-  color: var(--text-secondary) !important;
-  backdrop-filter: blur(8px);
+  font-size: 11px !important;
+  background-color: var(--surface-panel) !important;
+  color: var(--text-muted) !important;
   border-radius: 8px 0 0 0;
   padding: 2px 6px !important;
 }
@@ -337,42 +416,31 @@ body {
 }
 
 .maplibregl-popup-content {
-  background-color: var(--surface) !important;
+  background-color: var(--surface-card) !important;
   color: var(--text-primary) !important;
   border: 1px solid var(--border);
   border-radius: 12px !important;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2) !important;
+  box-shadow: var(--shadow-panel) !important;
   padding: 10px 12px !important;
 }
 
 .maplibregl-popup-tip {
-  border-top-color: var(--surface) !important;
-  border-bottom-color: var(--surface) !important;
+  border-top-color: var(--surface-card) !important;
+  border-bottom-color: var(--surface-card) !important;
 }
 
-.bus-marker-pulse {
-  animation: busPulse 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
-}
-
-@keyframes busPulse {
-  0% {
-    transform: scale(0.85);
-    opacity: 0.7;
-  }
-  70% {
-    transform: scale(1.65);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.65);
-    opacity: 0;
+/* Keep attribution above the fixed mobile bottom tab bar */
+@media (max-width: 767px) {
+  .maplibregl-ctrl-bottom-right,
+  .leaflet-bottom.leaflet-right {
+    bottom: calc(56px + env(safe-area-inset-bottom));
   }
 }
 
-/* Leaflet 2D fallback refinements (only loaded when WebGL is unavailable) */
+/* Leaflet 2D fallback refinements */
 .leaflet-container {
   font-family: inherit;
-  background-color: var(--surface-subtle);
+  background-color: var(--surface-canvas);
 }
 
 [data-map-theme="dark"] .leaflet-tile-pane {
@@ -384,10 +452,9 @@ body {
 }
 
 .leaflet-control-attribution {
-  font-size: 10px !important;
-  background-color: var(--surface-elevated) !important;
-  color: var(--text-secondary) !important;
-  backdrop-filter: blur(8px);
+  font-size: 11px !important;
+  background-color: var(--surface-panel) !important;
+  color: var(--text-muted) !important;
   border-radius: 8px 0 0 0;
   padding: 2px 6px !important;
 }
@@ -397,13 +464,13 @@ body {
 }
 
 .leaflet-popup-content-wrapper {
-  background-color: var(--surface);
+  background-color: var(--surface-card);
   color: var(--text-primary);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-panel);
 }
 
 .leaflet-popup-tip {
-  background-color: var(--surface);
+  background-color: var(--surface-card);
 }

@@ -68,10 +68,10 @@ export const FSA_LANDMARKS: FsaLandmark[] = [
 ];
 
 export const ROUTE_COLORS = [
-  '#059669', // emerald-600
-  '#2563eb', // blue-600
-  '#d97706', // amber-600
-  '#9333ea', // purple-600
+  '#047857', // transit green
+  '#1d4ed8', // cobalt
+  '#b45309', // ochre
+  '#0f766e', // deep teal
 ];
 
 export function haversineMeters(

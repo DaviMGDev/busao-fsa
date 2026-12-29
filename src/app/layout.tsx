@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
+import { IBM_Plex_Mono, Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -8,16 +8,17 @@ const plusJakarta = Plus_Jakarta_Sans({
   variable: '--font-plus-jakarta',
 });
 
-const spaceGrotesk = Space_Grotesk({
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ['latin'],
+  weight: ['500', '600'],
   display: 'swap',
-  variable: '--font-space-grotesk',
+  variable: '--font-plex-mono',
 });
 
 export const metadata: Metadata = {
   title: 'Busão FSA — Ônibus de Feira de Santana em Tempo Real',
   description:
-    'Mapa em tempo real, paradas próximas, previsão de chegada, planejador de rotas e quadro de horários dos ônibus de Feira de Santana (BA), via API do SIU Mobile.',
+    'Mapa em tempo real, paradas próximas, previsão de chegada, planejador de rotas e quadro de horários dos ônibus de Feira de Santana (BA).',
   applicationName: 'Busão FSA',
   appleWebApp: {
     capable: true,
@@ -39,8 +40,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
   viewportFit: 'cover',
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#047857' },
-    { media: '(prefers-color-scheme: dark)', color: '#090e11' },
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+    { media: '(prefers-color-scheme: dark)', color: '#161718' },
   ],
 };
 
@@ -54,7 +55,7 @@ export default function RootLayout({
   return (
     <html
       lang="pt-BR"
-      className={`${plusJakarta.variable} ${spaceGrotesk.variable}`}
+      className={`${plusJakarta.variable} ${ibmPlexMono.variable}`}
       suppressHydrationWarning
     >
       <head>

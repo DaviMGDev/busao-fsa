@@ -77,9 +77,6 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
     const override = getStoredOverride();
     const currentRendered = override ?? system;
     const target: ResolvedTheme = currentRendered === 'dark' ? 'light' : 'dark';
-
-    // Two-state toggle per Modern Web Guidance:
-    // Store literally only when diverging from system; remove to revert to system default.
     const nextOverride: ResolvedTheme | null = target === system ? null : target;
 
     try {
@@ -106,12 +103,12 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
       onClick={handleToggle}
       aria-label={label}
       title={label}
-      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border app-border app-subtle transition hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 cursor-pointer"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border app-border app-subtle app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] active:scale-[0.98] md:h-10 md:w-10 cursor-pointer"
     >
       {mounted && resolved === 'dark' ? (
-        <Sun className="h-[18px] w-[18px] text-amber-400" aria-hidden="true" />
+        <Sun className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />
       ) : (
-        <Moon className="h-[18px] w-[18px]" aria-hidden="true" />
+        <Moon className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />
       )}
     </button>
   );

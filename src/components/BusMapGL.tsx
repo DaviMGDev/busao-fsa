@@ -4,39 +4,12 @@ import { useEffect, useRef } from 'react';
 import maplibregl, { type GeoJSONSource, type LngLatBoundsLike } from 'maplibre-gl';
 import { FSA_CENTER, ROUTE_COLORS } from '@/lib/fsa-places';
 import { getBusaoMapStyle } from '@/lib/map-style';
-import type {
-  BusStop,
-  BusVehicle,
-  ItineraryRoute,
-  PlannedRoute,
-} from '@/lib/types';
+import { formatTransitName } from '@/lib/format-transit';
+import type { BusMapProps } from './BusMap';
+import type { BusStop, BusVehicle } from '@/lib/types';
 import type { ResolvedTheme } from './ThemeToggle';
 
-export interface MapFlyTarget {
-  lat: number;
-  lon: number;
-  zoom?: number;
-  nonce: number;
-}
-
-interface BusMapProps {
-  theme: ResolvedTheme;
-  stops: BusStop[];
-  selectedStopCod: number | null;
-  searchCenter: { lat: number; lon: number } | null;
-  userLocation: { lat: number; lon: number } | null;
-  itineraries: ItineraryRoute[];
-  vehicles: BusVehicle[];
-  activeLineSigla: string | null;
-  plannedRoute: PlannedRoute | null;
-  routeOrigin: { lat: number; lon: number; label?: string } | null;
-  routeDestination: { lat: number; lon: number; label?: string } | null;
-  pickMode: 'origin' | 'destination' | null;
-  flyTarget: MapFlyTarget | null;
-  fitNonce: number;
-  onStopClick: (stop: BusStop) => void;
-  onMapClick: (lat: number, lon: number) => void;
-  onMapReady?: (actions: { zoomIn: () => void; zoomOut: () => void }) => void;
+interface BusMapGLProps extends BusMapProps {
   onWebGLError?: () => void;
 }
 
@@ -78,26 +51,48 @@ function emptyFC(): GeoJSON.FeatureCollection {
   return { type: 'FeatureCollection', features: [] };
 }
 
-function makeBusMarkerEl(vehicle: BusVehicle, fallbackSigla: string | null, color: string): HTMLDivElement {
-  const el = document.createElement('div');
+function buildBusMarkerInnerHtml(
+  vehicle: BusVehicle,
+  fallbackSigla: string | null,
+  color: string
+): string {
   const label = escapeHtml((fallbackSigla || vehicle.descricao || 'BUS').slice(0, 5));
   const rotation = Number.isFinite(vehicle.direcao) ? vehicle.direcao : 0;
-  el.style.width = '44px';
-  el.style.height = '44px';
-  el.style.cursor = 'pointer';
-  el.innerHTML = `
+  return `
     <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
-      <span class="bus-marker-pulse" style="position:absolute;inset:4px;border-radius:9999px;background:${color};opacity:0.4;"></span>
       <div style="position:absolute;inset:0;transform:rotate(${rotation}deg);display:flex;align-items:flex-start;justify-content:center;pointer-events:none;">
-        <svg width="14" height="10" viewBox="0 0 14 10" style="margin-top:-1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.45));">
+        <svg width="14" height="10" viewBox="0 0 14 10" style="margin-top:-1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.4));">
           <path d="M7 0L14 10H0L7 0Z" fill="${color}" stroke="#ffffff" stroke-width="1.2"/>
         </svg>
       </div>
-      <div style="position:relative;min-width:30px;height:30px;padding:0 5px;border-radius:9999px;background:${color};border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:800;font-size:10px;letter-spacing:-0.02em;line-height:1;">
+      <div style="position:relative;min-width:30px;height:30px;padding:0 5px;border-radius:9999px;background:${color};border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.32);display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:600;font-size:11px;font-variant-numeric:tabular-nums;line-height:1;">
         ${label}
       </div>
     </div>
   `;
+}
+
+function buildBusPopupHtml(vehicle: BusVehicle, activeLineSigla: string | null): string {
+  const title = escapeHtml(activeLineSigla || vehicle.descricao || 'Ônibus');
+  const prefix = escapeHtml(vehicle.numVeicGestor || '—');
+  const acess = vehicle.acessivel
+    ? '<div style="margin-top:2px;color:var(--accent);font-weight:500;">Veículo acessível</div>'
+    : '';
+  return `
+    <div style="min-width:140px;font-size:12px;line-height:1.45;">
+      <div style="font-weight:600;font-size:13px;">Linha ${title}</div>
+      <div style="opacity:0.85;">Prefixo <strong>${prefix}</strong></div>
+      ${acess}
+    </div>
+  `;
+}
+
+function makeBusMarkerEl(vehicle: BusVehicle, fallbackSigla: string | null, color: string): HTMLDivElement {
+  const el = document.createElement('div');
+  el.style.width = '44px';
+  el.style.height = '44px';
+  el.style.cursor = 'pointer';
+  el.innerHTML = buildBusMarkerInnerHtml(vehicle, fallbackSigla, color);
   return el;
 }
 
@@ -121,8 +116,8 @@ function makePinEl(text: string, bg: string, size = 30): HTMLDivElement {
 
 function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
   const isDark = theme === 'dark';
-  const walkColor = isDark ? '#94a3b8' : '#475569';
-  const casingColor = isDark ? '#0b1215' : '#ffffff';
+  const walkColor = isDark ? '#9ca3af' : '#4b5563';
+  const casingColor = isDark ? '#161718' : '#ffffff';
 
   if (!map.getSource('radius-src')) {
     map.addSource('radius-src', { type: 'geojson', data: emptyFC() });
@@ -202,27 +197,27 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
           [
             'case',
             ['boolean', ['get', 'selected'], false],
-            7.5,
+            7,
             ['boolean', ['get', 'lineMode'], false],
-            2.2,
+            2,
             3.5,
           ],
           13,
           [
             'case',
             ['boolean', ['get', 'selected'], false],
-            8.5,
+            8,
             ['boolean', ['get', 'lineMode'], false],
-            3.5,
+            3,
             5,
           ],
           15,
           [
             'case',
             ['boolean', ['get', 'selected'], false],
-            9.5,
+            9,
             ['boolean', ['get', 'lineMode'], false],
-            6,
+            5,
             6.5,
           ],
         ],
@@ -231,16 +226,16 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
           ['boolean', ['get', 'selected'], false],
           isDark ? '#10b981' : '#047857',
           ['boolean', ['get', 'lineMode'], false],
-          '#ffffff',
+          isDark ? '#1c1e20' : '#ffffff',
           '#0f766e',
         ],
         'circle-stroke-width': [
           'case',
           ['boolean', ['get', 'selected'], false],
-          3,
+          2.5,
           ['boolean', ['get', 'lineMode'], false],
-          1.8,
-          2.2,
+          1.5,
+          2,
         ],
         'circle-stroke-color': [
           'case',
@@ -277,19 +272,22 @@ export default function BusMap({
   routeOrigin,
   routeDestination,
   pickMode,
+  sheetSnap = 'closed',
   flyTarget,
   fitNonce,
   onStopClick,
   onMapClick,
   onMapReady,
   onWebGLError,
-}: BusMapProps) {
+}: BusMapGLProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const styleReadyRef = useRef(false);
   const currentThemeRef = useRef<ResolvedTheme>(theme);
   const stopsMapRef = useRef<Map<number, BusStop>>(new Map());
-  const busMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const busMarkersRef = useRef<
+    Map<string, { marker: maplibregl.Marker; el: HTMLDivElement; popup: maplibregl.Popup }>
+  >(new Map());
   const pinMarkersRef = useRef<maplibregl.Marker[]>([]);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
 
@@ -438,7 +436,7 @@ export default function BusMap({
             {
               id: 'bg-initial',
               type: 'background',
-              paint: { 'background-color': theme === 'dark' ? '#090e11' : '#f0f2ee' },
+              paint: { 'background-color': theme === 'dark' ? '#161718' : '#f6f6f4' },
             },
           ],
         },
@@ -477,7 +475,9 @@ export default function BusMap({
       const nome = String(feat.properties?.nome ?? '');
       popup
         .setLngLat(feat.geometry.coordinates as [number, number])
-        .setHTML(`<div style="font-size:12px;font-weight:600;">${escapeHtml(nome)}</div>`)
+        .setHTML(
+          `<div style="font-size:12px;font-weight:500;">${escapeHtml(formatTransitName(nome))}</div>`
+        )
         .addTo(map);
     });
 
@@ -527,7 +527,8 @@ export default function BusMap({
       disposed = true;
       canvas.removeEventListener('webglcontextcreationerror', handleContextLost);
       popup.remove();
-      busMarkersRef.current.forEach((m) => m.remove());
+      busMarkersRef.current.forEach((entry) => entry.marker.remove());
+      busMarkersRef.current.clear();
       pinMarkersRef.current.forEach((m) => m.remove());
       userMarkerRef.current?.remove();
       map.remove();
@@ -590,44 +591,51 @@ export default function BusMap({
       .addTo(map);
   }, [userLocation]);
 
-  // Live bus markers
+  // Live bus markers (in-place reconciliation so open popups never close on refresh)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    busMarkersRef.current.forEach((m) => m.remove());
-    busMarkersRef.current = [];
-    if (plannedRoute) return;
+
+    const existing = busMarkersRef.current;
+    if (plannedRoute) {
+      existing.forEach((entry) => entry.marker.remove());
+      existing.clear();
+      return;
+    }
 
     const itColorMap = new Map<number, string>();
     itineraries.forEach((it, idx) => {
       itColorMap.set(it.codItinerario, ROUTE_COLORS[idx % ROUTE_COLORS.length]);
     });
 
-    for (const v of vehicles) {
+    const activeKeys = new Set<string>();
+    vehicles.forEach((v, idx) => {
+      const key = v.numVeicGestor ? `${v.numVeicGestor}-${v.codItinerario}` : `bus-${v.codItinerario}-${idx}`;
+      activeKeys.add(key);
       const color = itColorMap.get(v.codItinerario) ?? ROUTE_COLORS[0];
-      const title = escapeHtml(activeLineSigla || v.descricao || 'Ônibus');
-      const prefix = escapeHtml(v.numVeicGestor || '—');
-      const acess = v.acessivel
-        ? '<div style="margin-top:2px;color:#047857;font-weight:600;">♿ Veículo acessível</div>'
-        : '';
+      const popupHtml = buildBusPopupHtml(v, activeLineSigla);
+      const prev = existing.get(key);
 
-      const popup = new maplibregl.Popup({ offset: 22 }).setHTML(`
-        <div style="min-width:140px;font-size:12px;line-height:1.45;">
-          <div style="font-weight:700;font-size:14px;">Linha ${title}</div>
-          <div style="opacity:0.85;">Prefixo: <strong>${prefix}</strong></div>
-          <div style="opacity:0.75;">Itinerário: ${v.codItinerario}</div>
-          ${acess}
-        </div>
-      `);
+      if (prev) {
+        prev.marker.setLngLat([v.lon, v.lat]);
+        prev.el.innerHTML = buildBusMarkerInnerHtml(v, activeLineSigla, color);
+        prev.popup.setHTML(popupHtml);
+      } else {
+        const popup = new maplibregl.Popup({ offset: 22 }).setHTML(popupHtml);
+        const el = makeBusMarkerEl(v, activeLineSigla, color);
+        const marker = new maplibregl.Marker({ element: el })
+          .setLngLat([v.lon, v.lat])
+          .setPopup(popup)
+          .addTo(map);
+        existing.set(key, { marker, el, popup });
+      }
+    });
 
-      const marker = new maplibregl.Marker({
-        element: makeBusMarkerEl(v, activeLineSigla, color),
-      })
-        .setLngLat([v.lon, v.lat])
-        .setPopup(popup)
-        .addTo(map);
-
-      busMarkersRef.current.push(marker);
+    for (const [key, entry] of existing.entries()) {
+      if (!activeKeys.has(key)) {
+        entry.marker.remove();
+        existing.delete(key);
+      }
     }
   }, [vehicles, itineraries, activeLineSigla, plannedRoute]);
 
@@ -714,11 +722,13 @@ export default function BusMap({
       new maplibregl.LngLatBounds(coords[0], coords[0])
     );
 
-    const isDesktop = window.innerWidth >= 768;
+    const isDesktop = window.matchMedia('(min-width: 768px)').matches;
+    const mobileBottom =
+      sheetSnap === 'closed' ? 88 : Math.round(window.innerHeight * 0.48);
     map.fitBounds(bounds as LngLatBoundsLike, {
       padding: isDesktop
         ? { top: 76, bottom: 56, left: 452, right: 72 }
-        : { top: 120, bottom: Math.round(window.innerHeight * 0.48), left: 32, right: 32 },
+        : { top: 120, bottom: mobileBottom, left: 32, right: 32 },
       maxZoom: 15.5,
       duration: 700,
     });
