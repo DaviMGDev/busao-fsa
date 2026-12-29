@@ -106,7 +106,7 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
       onClick={handleToggle}
       aria-label={label}
       title={label}
-      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border app-border app-subtle transition hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 cursor-pointer"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border app-border app-subtle transition hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 cursor-pointer"
     >
       {mounted && resolved === 'dark' ? (
         <Sun className="h-[18px] w-[18px] text-amber-400" aria-hidden="true" />

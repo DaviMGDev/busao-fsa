@@ -11,11 +11,11 @@ import {
 import {
   Accessibility,
   ArrowLeft,
+  ArrowUpDown,
   Bus,
-  ChevronDown,
-  ChevronUp,
   Clock,
   Crosshair,
+  Footprints,
   Loader2,
   MapPin,
   Minus,
@@ -24,6 +24,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Route as RouteIcon,
   Search,
   Star,
   Trash2,
@@ -39,9 +40,12 @@ import type {
   BusLine,
   BusStop,
   FavoriteItem,
+  GeocodedPlace,
   LineDetailsResponse,
   LineTimetableResponse,
   LineVehiclesResponse,
+  PlannedRoute,
+  RoutePlanResponse,
   StopDetailsResponse,
 } from '@/lib/types';
 import type { MapFlyTarget } from './BusMap';
@@ -53,15 +57,22 @@ const BusMap = dynamic(() => import('./BusMap'), {
     <div className="flex h-full w-full items-center justify-center app-subtle">
       <div className="flex items-center gap-2 text-sm app-text-muted">
         <Loader2 className="h-5 w-5 animate-spin app-accent-text" />
-        Carregando mapa de Feira de Santana…
+        Carregando mapa vetorial de Feira de Santana…
       </div>
     </div>
   ),
 });
 
-type MainTab = 'paradas' | 'linhas' | 'favoritos';
+type MainTab = 'paradas' | 'linhas' | 'rotas' | 'favoritos';
 type LineSubTab = 'aovivo' | 'horarios';
 type SheetSnap = 'peek' | 'half' | 'full';
+type PlaceField = 'origin' | 'destination';
+
+interface SelectedPlace {
+  lat: number;
+  lon: number;
+  label: string;
+}
 
 const REFRESH_INTERVAL_SEC = 15;
 const FAVORITES_KEY = 'busao_fsa_favorites_v1';
@@ -104,13 +115,14 @@ export default function BusApp() {
   const [activeTab, setActiveTab] = useState<MainTab>('paradas');
   const [lineSubTab, setLineSubTab] = useState<LineSubTab>('aovivo');
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('half');
+  const dragStartYRef = useRef<number | null>(null);
 
-  // Global data
+  // Global lines data
   const [allLines, setAllLines] = useState<BusLine[]>([]);
   const [loadingLines, setLoadingLines] = useState(true);
   const [linesError, setLinesError] = useState<string | null>(null);
 
-  // Search state
+  // Search bar state
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
 
@@ -125,9 +137,7 @@ export default function BusApp() {
     lat: FSA_CENTER[0],
     lon: FSA_CENTER[1],
   });
-  const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(
-    null
-  );
+  const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
   const [locatingGps, setLocatingGps] = useState(false);
   const [nearbyStops, setNearbyStops] = useState<BusStop[]>([]);
   const [loadingStops, setLoadingStops] = useState(false);
@@ -152,10 +162,24 @@ export default function BusApp() {
   const [loadingTimetable, setLoadingTimetable] = useState(false);
   const [selectedDayType, setSelectedDayType] = useState<string>('');
 
+  // Route Planner state
+  const [originText, setOriginText] = useState('');
+  const [destText, setDestText] = useState('');
+  const [routeOrigin, setRouteOrigin] = useState<SelectedPlace | null>(null);
+  const [routeDest, setRouteDest] = useState<SelectedPlace | null>(null);
+  const [activePlaceField, setActivePlaceField] = useState<PlaceField | null>(null);
+  const [placeSuggestions, setPlaceSuggestions] = useState<GeocodedPlace[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [pickMode, setPickMode] = useState<PlaceField | null>(null);
+  const [planningRoute, setPlanningRoute] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [plannedRoutes, setPlannedRoutes] = useState<PlannedRoute[]>([]);
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+
   // Favorites
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
 
-  // Toast feedback
+  // Toast
   const [toast, setToast] = useState<string | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -164,12 +188,12 @@ export default function BusApp() {
     }, 3200);
   }, []);
 
-  const triggerFly = useCallback((lat: number, lon: number, zoom = 16) => {
+  const triggerFly = useCallback((lat: number, lon: number, zoom = 15.5) => {
     flyNonceRef.current += 1;
     setFlyTarget({ lat, lon, zoom, nonce: flyNonceRef.current });
   }, []);
 
-  // Load favorites from localStorage
+  // Favorites persistence
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(FAVORITES_KEY);
@@ -178,7 +202,7 @@ export default function BusApp() {
         if (Array.isArray(parsed)) setFavorites(parsed);
       }
     } catch {
-      // Ignore storage errors
+      // ignore
     }
   }, []);
 
@@ -187,7 +211,7 @@ export default function BusApp() {
     try {
       window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
     } catch {
-      // Ignore storage errors
+      // ignore
     }
   }, []);
 
@@ -204,19 +228,11 @@ export default function BusApp() {
   const toggleStopFavorite = useCallback(
     (stop: BusStop) => {
       if (isStopFavorite(stop.cod)) {
-        persistFavorites(
-          favorites.filter((f) => !(f.type === 'stop' && f.cod === stop.cod))
-        );
+        persistFavorites(favorites.filter((f) => !(f.type === 'stop' && f.cod === stop.cod)));
         showToast('Parada removida dos favoritos');
       } else {
         persistFavorites([
-          {
-            type: 'stop',
-            cod: stop.cod,
-            nome: stop.nome,
-            lat: stop.lat,
-            lon: stop.lon,
-          },
+          { type: 'stop', cod: stop.cod, nome: stop.nome, lat: stop.lat, lon: stop.lon },
           ...favorites,
         ]);
         showToast('Parada salva nos favoritos');
@@ -228,15 +244,10 @@ export default function BusApp() {
   const toggleLineFavorite = useCallback(
     (line: BusLine) => {
       if (isLineFavorite(line.cod)) {
-        persistFavorites(
-          favorites.filter((f) => !(f.type === 'line' && f.cod === line.cod))
-        );
+        persistFavorites(favorites.filter((f) => !(f.type === 'line' && f.cod === line.cod)));
         showToast(`Linha ${line.sgl} removida dos favoritos`);
       } else {
-        persistFavorites([
-          { type: 'line', cod: line.cod, sgl: line.sgl, nom: line.nom },
-          ...favorites,
-        ]);
+        persistFavorites([{ type: 'line', cod: line.cod, sgl: line.sgl, nom: line.nom }, ...favorites]);
         showToast(`Linha ${line.sgl} salva nos favoritos`);
       }
     },
@@ -278,58 +289,56 @@ export default function BusApp() {
     }
   }, []);
 
-  // Initial load
   useEffect(() => {
     fetchAllLines();
     fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 1000);
   }, [fetchAllLines, fetchNearbyStops]);
 
   // Fetch stop details
-  const fetchStopDetails = useCallback(
-    async (cod: number, acessOnly: boolean, silent = false) => {
-      if (!silent) {
-        setLoadingStopDetails(true);
-        setStopDetailsError(null);
-      } else {
-        setIsRefreshingLive(true);
-      }
-      try {
-        const res = await fetch(
-          `/api/paradas/${cod}?acessiveis=${acessOnly ? 'true' : 'false'}`
-        );
-        if (!res.ok) throw new Error('Falha na previsão');
-        const data: StopDetailsResponse = await res.json();
-        setStopDetails(data);
-        setStopDetailsError(null);
-      } catch {
-        if (!silent) {
-          setStopDetailsError('Não foi possível obter previsões desta parada.');
-        }
-      } finally {
-        setLoadingStopDetails(false);
-        setIsRefreshingLive(false);
-      }
-    },
-    []
-  );
+  const fetchStopDetails = useCallback(async (cod: number, acessOnly: boolean, silent = false) => {
+    if (!silent) {
+      setLoadingStopDetails(true);
+      setStopDetailsError(null);
+    } else {
+      setIsRefreshingLive(true);
+    }
+    try {
+      const res = await fetch(`/api/paradas/${cod}?acessiveis=${acessOnly ? 'true' : 'false'}`);
+      if (!res.ok) throw new Error('Falha na previsão');
+      const data: StopDetailsResponse = await res.json();
+      setStopDetails(data);
+      setStopDetailsError(null);
+    } catch {
+      if (!silent) setStopDetailsError('Não foi possível obter previsões desta parada.');
+    } finally {
+      setLoadingStopDetails(false);
+      setIsRefreshingLive(false);
+    }
+  }, []);
 
-  // Select a stop
+  const clearPlannedRoute = useCallback(() => {
+    setPlannedRoutes([]);
+    setSelectedRouteId(null);
+    setRouteError(null);
+    setPickMode(null);
+  }, []);
+
   const handleSelectStop = useCallback(
     (stop: BusStop) => {
       setSelectedLine(null);
       setLineDetails(null);
       setLineTimetable(null);
+      setSelectedRouteId(null);
       setSelectedStop(stop);
       setActiveTab('paradas');
       setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
       setCountdown(REFRESH_INTERVAL_SEC);
-      triggerFly(stop.lat, stop.lon, 16);
+      triggerFly(stop.lat, stop.lon, 15.8);
       fetchStopDetails(stop.cod, accessibleOnly, false);
     },
     [accessibleOnly, fetchStopDetails, triggerFly]
   );
 
-  // Re-fetch active stop predictions if accessibility toggle changes
   useEffect(() => {
     if (selectedStop) {
       fetchStopDetails(selectedStop.cod, accessibleOnly, true);
@@ -337,7 +346,6 @@ export default function BusApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessibleOnly]);
 
-  // Fetch line timetable
   const fetchTimetable = useCallback(async (cod: number) => {
     setLoadingTimetable(true);
     try {
@@ -363,48 +371,44 @@ export default function BusApp() {
     }
   }, []);
 
-  // Select a line
-  const handleSelectLine = useCallback(
-    async (line: BusLine) => {
-      setSelectedStop(null);
-      setStopDetails(null);
-      setSelectedLine(line);
-      setActiveTab('linhas');
-      setLineSubTab('aovivo');
-      setSearchFocused(false);
-      setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
-      setLoadingLineDetails(true);
-      setLineDetailsError(null);
-      setLineDetails(null);
-      setLineTimetable(null);
-      setSelectedDayType('');
-      setCountdown(REFRESH_INTERVAL_SEC);
+  const handleSelectLine = useCallback(async (line: BusLine) => {
+    setSelectedStop(null);
+    setStopDetails(null);
+    setSelectedRouteId(null);
+    setPickMode(null);
+    setSelectedLine(line);
+    setActiveTab('linhas');
+    setLineSubTab('aovivo');
+    setSearchFocused(false);
+    setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
+    setLoadingLineDetails(true);
+    setLineDetailsError(null);
+    setLineDetails(null);
+    setLineTimetable(null);
+    setSelectedDayType('');
+    setCountdown(REFRESH_INTERVAL_SEC);
 
-      try {
-        const res = await fetch(
-          `/api/linhas/${line.cod}/detalhes?sgl=${encodeURIComponent(line.sgl)}`
-        );
-        if (!res.ok) throw new Error('Falha ao carregar linha');
-        const data: LineDetailsResponse = await res.json();
-        setLineDetails(data);
-        setFitNonce((n) => n + 1);
-      } catch {
-        setLineDetailsError('Não foi possível carregar os dados desta linha.');
-      } finally {
-        setLoadingLineDetails(false);
-      }
-    },
-    []
-  );
+    try {
+      const res = await fetch(
+        `/api/linhas/${line.cod}/detalhes?sgl=${encodeURIComponent(line.sgl)}`
+      );
+      if (!res.ok) throw new Error('Falha ao carregar linha');
+      const data: LineDetailsResponse = await res.json();
+      setLineDetails(data);
+      setFitNonce((n) => n + 1);
+    } catch {
+      setLineDetailsError('Não foi possível carregar os dados desta linha.');
+    } finally {
+      setLoadingLineDetails(false);
+    }
+  }, []);
 
-  // Lazy-load timetable when switching to Horários sub-tab
   useEffect(() => {
     if (selectedLine && lineSubTab === 'horarios' && !lineTimetable && !loadingTimetable) {
       fetchTimetable(selectedLine.cod);
     }
   }, [selectedLine, lineSubTab, lineTimetable, loadingTimetable, fetchTimetable]);
 
-  // Refresh live vehicles for active line
   const refreshLineVehicles = useCallback(async () => {
     if (!selectedLine) return;
     setIsRefreshingLive(true);
@@ -412,9 +416,7 @@ export default function BusApp() {
       const itCsv = lineDetails?.codItinerarios?.join(',') ?? '';
       const params = new URLSearchParams({ sgl: selectedLine.sgl });
       if (itCsv) params.set('itinerarios', itCsv);
-      const res = await fetch(
-        `/api/linhas/${selectedLine.cod}/veiculos?${params.toString()}`
-      );
+      const res = await fetch(`/api/linhas/${selectedLine.cod}/veiculos?${params.toString()}`);
       if (!res.ok) return;
       const data: LineVehiclesResponse = await res.json();
       setLineDetails((prev) =>
@@ -423,9 +425,7 @@ export default function BusApp() {
               ...prev,
               veiculos: data.veiculos,
               codItinerarios:
-                data.codItinerarios.length > 0
-                  ? data.codItinerarios
-                  : prev.codItinerarios,
+                data.codItinerarios.length > 0 ? data.codItinerarios : prev.codItinerarios,
               horaConsulta: data.horaConsulta,
             }
           : prev
@@ -454,18 +454,14 @@ export default function BusApp() {
     fetchNearbyStops,
   ]);
 
-  // Auto-refresh interval when viewing live stop or line
-  const hasLiveTarget = Boolean(selectedStop || selectedLine);
+  const hasLiveTarget = Boolean((selectedStop || selectedLine) && activeTab !== 'rotas');
   useEffect(() => {
     if (!autoRefresh || !hasLiveTarget) return;
     const id = window.setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
-          if (selectedStop) {
-            fetchStopDetails(selectedStop.cod, accessibleOnly, true);
-          } else if (selectedLine) {
-            refreshLineVehicles();
-          }
+          if (selectedStop) fetchStopDetails(selectedStop.cod, accessibleOnly, true);
+          else if (selectedLine) refreshLineVehicles();
           return REFRESH_INTERVAL_SEC;
         }
         return prev - 1;
@@ -482,7 +478,108 @@ export default function BusApp() {
     refreshLineVehicles,
   ]);
 
-  // GPS locate
+  // Debounced geocoding suggestions for Route Planner
+  const activeQueryText = activePlaceField === 'origin' ? originText : destText;
+  useEffect(() => {
+    if (!activePlaceField) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLoadingSuggestions(true);
+      try {
+        const res = await fetch(`/api/geocode?q=${encodeURIComponent(activeQueryText.trim())}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { results?: GeocodedPlace[] };
+        if (!cancelled) setPlaceSuggestions(data.results ?? []);
+      } finally {
+        if (!cancelled) setLoadingSuggestions(false);
+      }
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activePlaceField, activeQueryText]);
+
+  // Plan route API call
+  const handlePlanRoute = useCallback(
+    async (origin: SelectedPlace, dest: SelectedPlace) => {
+      setPlanningRoute(true);
+      setRouteError(null);
+      setSelectedLine(null);
+      setLineDetails(null);
+      setSelectedStop(null);
+      setStopDetails(null);
+      setActiveTab('rotas');
+      setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
+      try {
+        const params = new URLSearchParams({
+          oLat: String(origin.lat),
+          oLon: String(origin.lon),
+          dLat: String(dest.lat),
+          dLon: String(dest.lon),
+          oLabel: origin.label,
+          dLabel: dest.label,
+        });
+        const res = await fetch(`/api/rotas/planejar?${params.toString()}`);
+        if (!res.ok) throw new Error('Falha ao calcular rota');
+        const data = (await res.json()) as RoutePlanResponse;
+        setPlannedRoutes(data.routes);
+        if (data.routes.length > 0) {
+          setSelectedRouteId(data.routes[0].id);
+          setFitNonce((n) => n + 1);
+        } else {
+          setSelectedRouteId(null);
+          setRouteError('Não encontramos ônibus direto nem com 1 baldeação entre esses pontos.');
+        }
+      } catch {
+        setRouteError('Erro ao calcular rotas agora. Tente novamente.');
+      } finally {
+        setPlanningRoute(false);
+      }
+    },
+    []
+  );
+
+  // Trigger planning automatically when both Origin & Destination are selected
+  useEffect(() => {
+    if (routeOrigin && routeDest && activeTab === 'rotas') {
+      handlePlanRoute(routeOrigin, routeDest);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeOrigin, routeDest]);
+
+  const handleUseGpsForOrigin = useCallback(() => {
+    if (!navigator.geolocation) {
+      showToast('GPS não suportado neste navegador.');
+      return;
+    }
+    setLocatingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        setUserLocation({ lat: latitude, lon: longitude });
+        setRouteOrigin({ lat: latitude, lon: longitude, label: 'Minha localização' });
+        setOriginText('Minha localização');
+        setActivePlaceField(null);
+        setLocatingGps(false);
+      },
+      () => {
+        setLocatingGps(false);
+        showToast('Não foi possível obter seu GPS.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }, [showToast]);
+
+  const handleSwapEndpoints = () => {
+    const tmpText = originText;
+    const tmpPlace = routeOrigin;
+    setOriginText(destText);
+    setRouteOrigin(routeDest);
+    setDestText(tmpText);
+    setRouteDest(tmpPlace);
+  };
+
   const handleLocateGps = useCallback(() => {
     if (!navigator.geolocation) {
       showToast('Geolocalização não suportada neste navegador.');
@@ -497,8 +594,9 @@ export default function BusApp() {
         setLineDetails(null);
         setSelectedStop(null);
         setStopDetails(null);
+        clearPlannedRoute();
         setActiveTab('paradas');
-        triggerFly(latitude, longitude, 16);
+        triggerFly(latitude, longitude, 15.8);
         fetchNearbyStops(latitude, longitude, 1000);
         setLocatingGps(false);
         showToast('Mostrando paradas perto de você');
@@ -509,18 +607,30 @@ export default function BusApp() {
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
-  }, [fetchNearbyStops, showToast, triggerFly]);
+  }, [clearPlannedRoute, fetchNearbyStops, showToast, triggerFly]);
 
-  // Map click handler
   const handleMapClick = useCallback(
     (lat: number, lon: number) => {
-      if (selectedLine) return; // Don't discard active line on accidental map tap
+      if (pickMode) {
+        const label = `Ponto (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
+        if (pickMode === 'origin') {
+          setRouteOrigin({ lat, lon, label });
+          setOriginText(label);
+        } else {
+          setRouteDest({ lat, lon, label });
+          setDestText(label);
+        }
+        setPickMode(null);
+        setSheetSnap('half');
+        return;
+      }
+      if (selectedLine || activeTab === 'rotas') return;
       setSelectedStop(null);
       setStopDetails(null);
       setActiveTab('paradas');
       fetchNearbyStops(lat, lon, 1000);
     },
-    [selectedLine, fetchNearbyStops]
+    [pickMode, selectedLine, activeTab, fetchNearbyStops]
   );
 
   // Filtered lines
@@ -528,21 +638,17 @@ export default function BusApp() {
     const q = normalizeSearch(searchQuery.trim());
     if (!q) return allLines;
     return allLines.filter(
-      (l) =>
-        normalizeSearch(l.sgl).includes(q) || normalizeSearch(l.nom).includes(q)
+      (l) => normalizeSearch(l.sgl).includes(q) || normalizeSearch(l.nom).includes(q)
     );
   }, [allLines, searchQuery]);
 
-  // Vehicles filtered by accessibility when flagged
   const visibleVehicles = useMemo(() => {
     const list = lineDetails?.veiculos ?? [];
     if (!accessibleOnly) return list;
-    // Only filter when the API provided explicit accessibility flag
     const hasFlags = list.some((v) => v.acessivel !== undefined);
     return hasFlags ? list.filter((v) => v.acessivel) : list;
   }, [lineDetails?.veiculos, accessibleOnly]);
 
-  // Timetable grouping
   const dayTypes = useMemo(() => {
     if (!lineTimetable) return [];
     return Array.from(new Set(lineTimetable.qros.map((q) => q.tipoDia)));
@@ -562,8 +668,11 @@ export default function BusApp() {
   }, [lineTimetable, selectedDayType]);
 
   const currentBahiaMin = getCurrentBahiaMinutes();
+  const activePlannedRoute =
+    activeTab === 'rotas'
+      ? plannedRoutes.find((r) => r.id === selectedRouteId) ?? null
+      : null;
 
-  // Map stops to display (line stops vs nearby stops)
   const mapStops = selectedLine && lineDetails ? lineDetails.paradas : nearbyStops;
 
   const openLineByCodeOrSigla = useCallback(
@@ -575,33 +684,47 @@ export default function BusApp() {
             l.sgl.trim().toUpperCase().replace(/^0+/, '') ===
             sgl.trim().toUpperCase().replace(/^0+/, '')
         );
-      if (match) {
-        handleSelectLine(match);
-      } else if (codLinha) {
-        handleSelectLine({ cod: codLinha, sgl, nom: `Linha ${sgl}` });
-      } else {
-        showToast(`Linha ${sgl} não encontrada na lista.`);
-      }
+      if (match) handleSelectLine(match);
+      else if (codLinha) handleSelectLine({ cod: codLinha, sgl, nom: `Linha ${sgl}` });
+      else showToast(`Linha ${sgl} não encontrada na lista.`);
     },
     [allLines, handleSelectLine, showToast]
   );
 
+  // Mobile sheet drag & tap handlers
   const cycleSheet = () => {
-    setSheetSnap((prev) =>
-      prev === 'peek' ? 'half' : prev === 'half' ? 'full' : 'peek'
-    );
+    setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev === 'half' ? 'full' : 'peek'));
+  };
+
+  const handleDragStart = (e: React.PointerEvent) => {
+    dragStartYRef.current = e.clientY;
+  };
+
+  const handleDragEnd = (e: React.PointerEvent) => {
+    if (dragStartYRef.current === null) return;
+    const deltaY = e.clientY - dragStartYRef.current;
+    dragStartYRef.current = null;
+    if (Math.abs(deltaY) < 12) {
+      cycleSheet();
+      return;
+    }
+    if (deltaY < -40) {
+      setSheetSnap((prev) => (prev === 'peek' ? 'half' : 'full'));
+    } else if (deltaY > 40) {
+      setSheetSnap((prev) => (prev === 'full' ? 'half' : 'peek'));
+    }
   };
 
   const sheetHeightClass =
     sheetSnap === 'peek'
-      ? 'h-[118px]'
+      ? 'h-[124px]'
       : sheetSnap === 'half'
-        ? 'h-[48dvh]'
-        : 'h-[82dvh]';
+        ? 'h-[46dvh]'
+        : 'h-[84dvh]';
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden app-surface">
-      {/* Full-screen Map Layer */}
+      {/* Full-screen MapLibre GL JS Vector Map */}
       <div className="absolute inset-0 z-0">
         <BusMap
           theme={theme}
@@ -612,6 +735,10 @@ export default function BusApp() {
           itineraries={selectedLine && lineDetails ? lineDetails.itinerarios : []}
           vehicles={selectedLine ? visibleVehicles : []}
           activeLineSigla={selectedLine?.sgl ?? null}
+          plannedRoute={activePlannedRoute}
+          routeOrigin={activeTab === 'rotas' ? routeOrigin : null}
+          routeDestination={activeTab === 'rotas' ? routeDest : null}
+          pickMode={pickMode}
           flyTarget={flyTarget}
           fitNonce={fitNonce}
           onStopClick={handleSelectStop}
@@ -622,10 +749,29 @@ export default function BusApp() {
         />
       </div>
 
+      {/* Pick-on-map banner */}
+      {pickMode && (
+        <div className="fixed left-1/2 top-20 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border app-border app-accent-bg px-4 py-2 text-xs font-semibold shadow-xl md:top-5">
+          <MapPin className="h-4 w-4 shrink-0" />
+          <span>
+            Toque no mapa para {pickMode === 'origin' ? 'Origem' : 'Destino'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPickMode(null);
+              setSheetSnap('half');
+            }}
+            className="ml-1 rounded-full bg-black/20 px-2 py-0.5 text-[11px] hover:bg-black/30 cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
+      )}
+
       {/* Floating Top Bar + Landmark Chips */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-col gap-2 p-3 md:left-4 md:right-auto md:top-4 md:w-[400px] md:p-0">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-col gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:left-4 md:right-auto md:top-4 md:w-[420px] md:p-0 lg:w-[440px]">
         <div className="pointer-events-auto relative flex items-center gap-2 rounded-2xl border p-2 shadow-lg app-glass">
-          {/* Brand */}
           <button
             type="button"
             onClick={() => {
@@ -633,21 +779,22 @@ export default function BusApp() {
               setLineDetails(null);
               setSelectedStop(null);
               setStopDetails(null);
+              clearPlannedRoute();
               setActiveTab('paradas');
-              triggerFly(FSA_CENTER[0], FSA_CENTER[1], 14);
+              triggerFly(FSA_CENTER[0], FSA_CENTER[1], 13.5);
               fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 1000);
             }}
-            className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-2.5 font-bold tracking-tight app-accent-bg shadow-sm transition hover:opacity-95 cursor-pointer"
-            title="Voltar ao centro de Feira de Santana"
+            className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 font-bold tracking-tight app-accent-bg shadow-sm transition hover:opacity-95 cursor-pointer"
+            title="Busão FSA — Voltar ao centro"
+            aria-label="Busão FSA — Voltar ao centro"
           >
-            <Bus className="h-4 w-4" aria-hidden="true" />
-            <span className="hidden text-sm sm:inline">Busão FSA</span>
+            <Bus className="h-5 w-5" aria-hidden="true" />
+            <span className="hidden text-sm lg:inline">Busão FSA</span>
           </button>
 
-          {/* Search input */}
           <div className="relative flex-1 min-w-0">
             <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 app-text-muted"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 app-text-muted"
               aria-hidden="true"
             />
             <input
@@ -664,32 +811,29 @@ export default function BusApp() {
                   (e.target as HTMLInputElement).blur();
                 }
               }}
-              placeholder="Buscar linha (ex: 003)…"
+              placeholder="Linha ou destino…"
               aria-label="Buscar linha de ônibus"
-              className="h-10 w-full rounded-xl border app-border app-subtle pl-8 pr-8 text-sm outline-none transition focus:border-emerald-500"
+              className="h-11 w-full rounded-xl border app-border app-subtle pl-9 pr-9 text-sm outline-none transition focus:border-emerald-500"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Limpar busca"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 app-text-muted hover:opacity-80 cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 app-text-muted hover:opacity-80 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             )}
           </div>
 
-          {/* Accessibility filter */}
           <button
             type="button"
             onClick={() => {
               setAccessibleOnly((prev) => {
                 const next = !prev;
                 showToast(
-                  next
-                    ? 'Filtro de acessibilidade ativado'
-                    : 'Mostrando todos os veículos'
+                  next ? 'Filtro de acessibilidade ativado' : 'Mostrando todos os veículos'
                 );
                 return next;
               });
@@ -697,16 +841,15 @@ export default function BusApp() {
             aria-pressed={accessibleOnly}
             aria-label="Filtrar veículos acessíveis"
             title="Filtrar veículos acessíveis (com elevador)"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
               accessibleOnly
-                ? 'border-emerald-500 app-accent-bg shadow-sm'
+                ? 'border-emerald-600 app-accent-bg shadow-sm'
                 : 'app-border app-subtle hover:opacity-85'
             }`}
           >
             <Accessibility className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
 
-          {/* Theme toggle */}
           <ThemeToggle onResolvedChange={setTheme} />
 
           {/* Live search dropdown */}
@@ -726,7 +869,7 @@ export default function BusApp() {
                       handleSelectLine(line);
                       setSearchQuery('');
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-emerald-500/10 cursor-pointer"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition app-hover cursor-pointer"
                   >
                     <span className="inline-flex min-w-[46px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-extrabold app-accent-soft">
                       {line.sgl}
@@ -753,11 +896,12 @@ export default function BusApp() {
                 setLineDetails(null);
                 setSelectedStop(null);
                 setStopDetails(null);
+                clearPlannedRoute();
                 setActiveTab('paradas');
-                triggerFly(lm.lat, lm.lon, lm.zoom ?? 16);
+                triggerFly(lm.lat, lm.lon, lm.zoom ?? 15.5);
                 fetchNearbyStops(lm.lat, lm.lon, 1000);
               }}
-              className="shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm app-glass transition hover:border-emerald-500 hover:text-emerald-600 cursor-pointer"
+              className="shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm app-glass transition hover:border-emerald-600 cursor-pointer"
             >
               {lm.label}
             </button>
@@ -766,14 +910,12 @@ export default function BusApp() {
       </header>
 
       {/* Right Floating Map Controls */}
-      <div className="fixed right-3 top-[124px] z-20 flex flex-col items-end gap-2 md:right-4 md:top-4">
-        {/* Auto-refresh pill */}
+      <div className="fixed right-3 top-[116px] z-20 flex flex-col items-end gap-2 md:right-4 md:top-4">
         <div className="flex items-center overflow-hidden rounded-full border shadow-lg app-glass">
           <button
             type="button"
             onClick={() => setAutoRefresh((prev) => !prev)}
             aria-label={autoRefresh ? 'Pausar atualização automática' : 'Retomar atualização automática'}
-            title={autoRefresh ? 'Pausar auto-refresh' : 'Retomar auto-refresh'}
             className="flex h-9 items-center gap-1.5 pl-3 pr-2 text-xs font-semibold transition hover:opacity-80 cursor-pointer"
           >
             {autoRefresh ? (
@@ -782,19 +924,14 @@ export default function BusApp() {
               <Play className="h-3.5 w-3.5 app-text-muted" aria-hidden="true" />
             )}
             <span className="tabular-nums">
-              {hasLiveTarget
-                ? autoRefresh
-                  ? `${countdown}s`
-                  : 'Pausado'
-                : 'Ao vivo'}
+              {hasLiveTarget ? (autoRefresh ? `${countdown}s` : 'Pausado') : 'Ao vivo'}
             </span>
           </button>
           <button
             type="button"
             onClick={handleManualRefresh}
             aria-label="Atualizar agora"
-            title="Atualizar agora"
-            className="flex h-9 w-9 items-center justify-center border-l app-border transition hover:bg-emerald-500/10 cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center border-l app-border transition app-hover cursor-pointer"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
@@ -803,13 +940,12 @@ export default function BusApp() {
           </button>
         </div>
 
-        {/* GPS Button */}
         <button
           type="button"
           onClick={handleLocateGps}
           aria-label="Usar minha localização GPS"
           title="Minha localização"
-          className="flex h-11 w-11 items-center justify-center rounded-full border shadow-lg app-glass transition hover:border-emerald-500 cursor-pointer"
+          className="flex h-11 w-11 items-center justify-center rounded-full border shadow-lg app-glass transition hover:border-emerald-600 cursor-pointer"
         >
           {locatingGps ? (
             <Loader2 className="h-5 w-5 animate-spin app-accent-text" aria-hidden="true" />
@@ -818,13 +954,12 @@ export default function BusApp() {
           )}
         </button>
 
-        {/* Zoom controls */}
         <div className="hidden flex-col overflow-hidden rounded-full border shadow-lg app-glass sm:flex">
           <button
             type="button"
             onClick={() => mapActionsRef.current?.zoomIn()}
             aria-label="Aumentar zoom"
-            className="flex h-9 w-9 items-center justify-center border-b app-border transition hover:bg-emerald-500/10 cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center border-b app-border transition app-hover cursor-pointer"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -832,7 +967,7 @@ export default function BusApp() {
             type="button"
             onClick={() => mapActionsRef.current?.zoomOut()}
             aria-label="Diminuir zoom"
-            className="flex h-9 w-9 items-center justify-center transition hover:bg-emerald-500/10 cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center transition app-hover cursor-pointer"
           >
             <Minus className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -844,49 +979,39 @@ export default function BusApp() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-[120px] z-50 -translate-x-1/2 rounded-full bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur md:bottom-5 md:left-auto md:right-5 md:top-auto md:translate-x-0"
+          className="pointer-events-none fixed left-1/2 top-[120px] z-50 -translate-x-1/2 rounded-full bg-slate-900/92 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur md:bottom-5 md:left-auto md:right-5 md:top-auto md:translate-x-0"
         >
           {toast}
         </div>
       )}
 
-      {/* Responsive Side Panel (Desktop) / Bottom Sheet (Mobile) */}
+      {/* Responsive Side Panel (Desktop) / Draggable Bottom Sheet (Mobile) */}
       <aside
-        aria-label="Painel de paradas, linhas e favoritos"
-        className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border-t shadow-2xl app-glass transition-[height] duration-300 ease-out md:bottom-4 md:left-4 md:right-auto md:top-[126px] md:h-auto md:w-[400px] md:rounded-2xl md:border ${sheetHeightClass}`}
+        aria-label="Painel de paradas, linhas, rotas e favoritos"
+        className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border-t shadow-2xl app-glass transition-[height] duration-300 ease-out md:bottom-4 md:left-4 md:right-auto md:top-[128px] md:h-auto md:w-[420px] md:rounded-2xl md:border lg:w-[440px] ${sheetHeightClass}`}
       >
-        {/* Mobile drag/snap handle */}
+        {/* Mobile drag pill */}
         <button
           type="button"
-          onClick={cycleSheet}
-          aria-label="Alternar altura do painel"
-          className="flex w-full shrink-0 flex-col items-center gap-1 pt-2.5 pb-1 md:hidden cursor-pointer"
+          onPointerDown={handleDragStart}
+          onPointerUp={handleDragEnd}
+          aria-label="Arraste ou toque para ajustar a altura do painel"
+          className="flex min-h-[32px] w-full shrink-0 touch-none items-center justify-center md:hidden cursor-grab active:cursor-grabbing"
         >
-          <span className="h-1 w-10 rounded-full bg-slate-400/50" />
-          <span className="flex items-center gap-1 text-[11px] font-medium app-text-muted">
-            {sheetSnap === 'full' ? (
-              <>
-                <ChevronDown className="h-3 w-3" /> Recolher
-              </>
-            ) : (
-              <>
-                <ChevronUp className="h-3 w-3" />{' '}
-                {sheetSnap === 'peek' ? 'Expandir' : 'Ver mais'}
-              </>
-            )}
-          </span>
+          <span className="h-1.5 w-11 rounded-full bg-current opacity-25" />
         </button>
 
-        {/* Accessible Tablist */}
+        {/* Accessible 4-Tab Bar */}
         <div
           role="tablist"
           aria-label="Seções do Busão FSA"
-          className="grid shrink-0 grid-cols-3 border-b app-border"
+          className="grid shrink-0 grid-cols-4 border-b app-border"
         >
           {(
             [
               { id: 'paradas', label: 'Paradas', icon: MapPin },
               { id: 'linhas', label: 'Linhas', icon: Bus },
+              { id: 'rotas', label: 'Rotas', icon: RouteIcon },
               { id: 'favoritos', label: 'Favoritos', icon: Star },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
@@ -902,7 +1027,7 @@ export default function BusApp() {
                   setActiveTab(id);
                   if (sheetSnap === 'peek') setSheetSnap('half');
                 }}
-                className={`flex h-11 items-center justify-center gap-1.5 text-xs font-semibold transition cursor-pointer ${
+                className={`flex h-[52px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold leading-none transition md:h-11 md:flex-row md:gap-1.5 md:text-xs cursor-pointer ${
                   selected ? '' : 'app-text-muted hover:opacity-80'
                 }`}
               >
@@ -913,18 +1038,13 @@ export default function BusApp() {
           })}
         </div>
 
-        {/* Panel Content */}
-        <div className="min-h-0 flex-1 overflow-y-auto custom-scroll">
+        {/* Scrollable Content */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] custom-scroll">
           {/* PARADAS TAB */}
-          <div
-            role="tabpanel"
-            aria-labelledby="tab-paradas"
-            hidden={activeTab !== 'paradas'}
-          >
+          <div role="tabpanel" aria-labelledby="tab-paradas" hidden={activeTab !== 'paradas'}>
             {activeTab === 'paradas' && (
               <div className="p-3">
                 {selectedStop ? (
-                  /* Stop Detail View */
                   <div className="flex flex-col gap-3">
                     <div className="flex items-start gap-2">
                       <button
@@ -934,14 +1054,12 @@ export default function BusApp() {
                           setStopDetails(null);
                         }}
                         aria-label="Voltar para paradas próximas"
-                        className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border app-border app-subtle hover:opacity-85 cursor-pointer"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border app-border app-subtle md:h-9 md:w-9 hover:opacity-85 cursor-pointer"
                       >
                         <ArrowLeft className="h-4 w-4" />
                       </button>
                       <div className="min-w-0 flex-1">
-                        <h2 className="text-sm font-bold leading-snug">
-                          {selectedStop.nome}
-                        </h2>
+                        <h2 className="text-sm font-bold leading-snug">{selectedStop.nome}</h2>
                         <p className="mt-0.5 text-xs app-text-muted">
                           Parada #{selectedStop.cod}
                           {selectedStop.siu ? ` · SIU ${selectedStop.siu}` : ''}
@@ -958,7 +1076,7 @@ export default function BusApp() {
                             ? 'Remover parada dos favoritos'
                             : 'Favoritar parada'
                         }
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border app-border app-subtle transition hover:border-amber-400 cursor-pointer"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border app-border app-subtle md:h-9 md:w-9 transition hover:border-amber-400 cursor-pointer"
                       >
                         <Star
                           className={`h-4 w-4 ${
@@ -977,7 +1095,6 @@ export default function BusApp() {
                       </div>
                     )}
 
-                    {/* Predictions */}
                     <section>
                       <h3 className="mb-2 text-xs font-bold uppercase tracking-wider app-text-muted">
                         Próximas chegadas
@@ -998,7 +1115,7 @@ export default function BusApp() {
                             Nenhuma previsão nos próximos 30 min
                           </p>
                           <p className="mt-1 text-[11px] app-text-muted">
-                            A API do SIU Mobile retorna apenas ônibus a menos de 30 minutos ou saídas próximas.
+                            A API do SIU Mobile retorna ônibus a menos de 30 minutos ou saídas próximas.
                           </p>
                         </div>
                       ) : (
@@ -1008,7 +1125,7 @@ export default function BusApp() {
                               <button
                                 type="button"
                                 onClick={() => openLineByCodeOrSigla(null, p.sgLin)}
-                                className="flex w-full items-center gap-3 rounded-xl border app-border app-surface p-2.5 text-left transition hover:border-emerald-500 cursor-pointer"
+                                className="flex w-full items-center gap-3 rounded-xl border app-border app-surface p-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
                               >
                                 <span className="inline-flex min-w-[48px] shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-xs font-extrabold app-accent-bg">
                                   {p.sgLin}
@@ -1019,10 +1136,7 @@ export default function BusApp() {
                                       {p.apelidoLinha || `Linha ${p.sgLin}`}
                                     </span>
                                     {p.acessivel && (
-                                      <Accessibility
-                                        className="h-3.5 w-3.5 shrink-0 text-blue-500"
-                                        aria-label="Acessível"
-                                      />
+                                      <Accessibility className="h-3.5 w-3.5 shrink-0 text-sky-500" />
                                     )}
                                   </div>
                                   {p.numVeicGestor && (
@@ -1034,16 +1148,14 @@ export default function BusApp() {
                                 <div className="shrink-0 text-right">
                                   {p.minutes !== null ? (
                                     <span
-                                      className={`inline-flex items-baseline gap-0.5 rounded-lg px-2 py-1 text-sm font-extrabold tabular-nums ${
-                                        p.minutes <= 3
-                                          ? 'bg-emerald-500 text-white'
-                                          : 'app-accent-soft'
+                                      className={`inline-flex rounded-lg px-2 py-1 text-sm font-extrabold tabular-nums ${
+                                        p.minutes <= 3 ? 'app-accent-bg' : 'app-accent-soft'
                                       }`}
                                     >
                                       {p.minutes === 0 ? 'Agora' : `${p.minutes} min`}
                                     </span>
                                   ) : (
-                                    <span className="inline-flex rounded-lg app-subtle px-2 py-1 text-xs font-bold">
+                                    <span className="inline-flex rounded-lg px-2 py-1 text-xs font-bold app-badge-warn">
                                       {p.departureTime ? `Saída ${p.departureTime}` : p.prev}
                                     </span>
                                   )}
@@ -1055,7 +1167,6 @@ export default function BusApp() {
                       )}
                     </section>
 
-                    {/* Lines serving this stop */}
                     {stopDetails && stopDetails.linhas.length > 0 && (
                       <section>
                         <h3 className="mb-2 text-xs font-bold uppercase tracking-wider app-text-muted">
@@ -1066,17 +1177,13 @@ export default function BusApp() {
                             <li key={l.codLinha}>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  openLineByCodeOrSigla(l.codLinha, l.numLinha)
-                                }
-                                className="flex w-full items-center gap-2.5 rounded-xl border app-border app-subtle px-2.5 py-2 text-left transition hover:border-emerald-500 cursor-pointer"
+                                onClick={() => openLineByCodeOrSigla(l.codLinha, l.numLinha)}
+                                className="flex w-full items-center gap-2.5 rounded-xl border app-border app-subtle px-2.5 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
                               >
                                 <span className="inline-flex min-w-[44px] shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 text-xs font-bold app-accent-soft">
                                   {l.numLinha}
                                 </span>
-                                <span className="truncate text-xs font-medium">
-                                  {l.descricao}
-                                </span>
+                                <span className="truncate text-xs font-medium">{l.descricao}</span>
                               </button>
                             </li>
                           ))}
@@ -1085,7 +1192,6 @@ export default function BusApp() {
                     )}
                   </div>
                 ) : (
-                  /* Nearby Stops List */
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between px-0.5">
                       <h2 className="text-xs font-bold uppercase tracking-wider app-text-muted">
@@ -1117,15 +1223,13 @@ export default function BusApp() {
                             <button
                               type="button"
                               onClick={() => handleSelectStop(stop)}
-                              className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-3 py-2.5 text-left transition hover:border-emerald-500 cursor-pointer"
+                              className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-3 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
                             >
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-accent-soft">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-accent-soft">
                                 <MapPin className="h-4 w-4" aria-hidden="true" />
                               </div>
                               <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-semibold">
-                                  {stop.nome}
-                                </p>
+                                <p className="truncate text-xs font-semibold">{stop.nome}</p>
                                 <p className="text-[11px] app-text-muted">
                                   Parada #{stop.cod}
                                   {stop.siu ? ` · ${stop.siu}` : ''}
@@ -1148,15 +1252,10 @@ export default function BusApp() {
           </div>
 
           {/* LINHAS TAB */}
-          <div
-            role="tabpanel"
-            aria-labelledby="tab-linhas"
-            hidden={activeTab !== 'linhas'}
-          >
+          <div role="tabpanel" aria-labelledby="tab-linhas" hidden={activeTab !== 'linhas'}>
             {activeTab === 'linhas' && (
               <div className="p-3">
                 {selectedLine ? (
-                  /* Line Detail View */
                   <div className="flex flex-col gap-3">
                     <div className="flex items-start gap-2">
                       <button
@@ -1167,7 +1266,7 @@ export default function BusApp() {
                           setLineTimetable(null);
                         }}
                         aria-label="Voltar para lista de linhas"
-                        className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border app-border app-subtle hover:opacity-85 cursor-pointer"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border app-border app-subtle md:h-9 md:w-9 hover:opacity-85 cursor-pointer"
                       >
                         <ArrowLeft className="h-4 w-4" />
                       </button>
@@ -1188,9 +1287,7 @@ export default function BusApp() {
                             {visibleVehicles.length === 1 ? 'ônibus' : 'ônibus'}
                           </span>
                         </div>
-                        <h2 className="mt-1 text-xs font-bold leading-snug">
-                          {selectedLine.nom}
-                        </h2>
+                        <h2 className="mt-1 text-xs font-bold leading-snug">{selectedLine.nom}</h2>
                       </div>
                       <button
                         type="button"
@@ -1200,7 +1297,7 @@ export default function BusApp() {
                             ? 'Remover linha dos favoritos'
                             : 'Favoritar linha'
                         }
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border app-border app-subtle transition hover:border-amber-400 cursor-pointer"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border app-border app-subtle md:h-9 md:w-9 transition hover:border-amber-400 cursor-pointer"
                       >
                         <Star
                           className={`h-4 w-4 ${
@@ -1212,7 +1309,6 @@ export default function BusApp() {
                       </button>
                     </div>
 
-                    {/* Sub-tabs */}
                     <div
                       role="tablist"
                       aria-label="Detalhes da linha"
@@ -1223,7 +1319,7 @@ export default function BusApp() {
                         role="tab"
                         aria-selected={lineSubTab === 'aovivo'}
                         onClick={() => setLineSubTab('aovivo')}
-                        className={`rounded-lg py-1.5 text-xs font-semibold transition cursor-pointer ${
+                        className={`rounded-lg py-2 text-xs font-semibold transition cursor-pointer ${
                           lineSubTab === 'aovivo' ? 'app-surface shadow-sm' : 'app-text-muted'
                         }`}
                       >
@@ -1234,7 +1330,7 @@ export default function BusApp() {
                         role="tab"
                         aria-selected={lineSubTab === 'horarios'}
                         onClick={() => setLineSubTab('horarios')}
-                        className={`rounded-lg py-1.5 text-xs font-semibold transition cursor-pointer ${
+                        className={`rounded-lg py-2 text-xs font-semibold transition cursor-pointer ${
                           lineSubTab === 'horarios' ? 'app-surface shadow-sm' : 'app-text-muted'
                         }`}
                       >
@@ -1254,7 +1350,6 @@ export default function BusApp() {
                         </div>
                       ) : (
                         <div className="flex flex-col gap-3">
-                          {/* Active vehicles */}
                           <section>
                             <div className="mb-1.5 flex items-center justify-between">
                               <h3 className="text-xs font-bold uppercase tracking-wider app-text-muted">
@@ -1270,25 +1365,23 @@ export default function BusApp() {
 
                             {visibleVehicles.length === 0 ? (
                               <div className="rounded-xl border app-border app-subtle p-3 text-center text-xs app-text-muted">
-                                Nenhum ônibus desta linha localizado no GPS neste instante. Consulte a aba <strong>Horários</strong>.
+                                Nenhum ônibus localizado no GPS agora. Consulte a aba{' '}
+                                <strong>Horários</strong>.
                               </div>
                             ) : (
                               <ul className="flex flex-col gap-1.5">
                                 {visibleVehicles.map((v) => {
                                   const itIdx = Math.max(
                                     0,
-                                    (lineDetails?.codItinerarios ?? []).indexOf(
-                                      v.codItinerario
-                                    )
+                                    (lineDetails?.codItinerarios ?? []).indexOf(v.codItinerario)
                                   );
-                                  const dotColor =
-                                    ROUTE_COLORS[itIdx % ROUTE_COLORS.length];
+                                  const dotColor = ROUTE_COLORS[itIdx % ROUTE_COLORS.length];
                                   return (
                                     <li key={`${v.numVeicGestor}-${v.codItinerario}`}>
                                       <button
                                         type="button"
                                         onClick={() => triggerFly(v.lat, v.lon, 16)}
-                                        className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-3 py-2 text-left transition hover:border-emerald-500 cursor-pointer"
+                                        className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-3 py-2 text-left transition hover:border-emerald-600 cursor-pointer"
                                       >
                                         <span
                                           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white"
@@ -1305,7 +1398,7 @@ export default function BusApp() {
                                           </p>
                                         </div>
                                         {v.acessivel && (
-                                          <Accessibility className="h-4 w-4 text-blue-500" />
+                                          <Accessibility className="h-4 w-4 text-sky-500" />
                                         )}
                                       </button>
                                     </li>
@@ -1315,11 +1408,10 @@ export default function BusApp() {
                             )}
                           </section>
 
-                          {/* Line stops */}
                           {lineDetails && lineDetails.paradas.length > 0 && (
                             <section>
                               <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wider app-text-muted">
-                                Paradas da linha ({lineDetails.paradas.length})
+                                Paradas verificadas da linha ({lineDetails.paradas.length})
                               </h3>
                               <ul className="flex flex-col gap-1.5">
                                 {lineDetails.paradas.map((s) => (
@@ -1327,13 +1419,11 @@ export default function BusApp() {
                                     <button
                                       type="button"
                                       onClick={() => handleSelectStop(s)}
-                                      className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-2.5 py-2 text-left transition hover:border-emerald-500 cursor-pointer"
+                                      className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-2.5 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
                                     >
                                       <MapPin className="h-3.5 w-3.5 shrink-0 app-accent-text" />
                                       <div className="min-w-0 flex-1">
-                                        <p className="truncate text-xs font-medium">
-                                          {s.nome}
-                                        </p>
+                                        <p className="truncate text-xs font-medium">{s.nome}</p>
                                         {s.sent && (
                                           <p className="text-[10px] app-text-muted">
                                             Sentido: {s.sent}
@@ -1359,16 +1449,15 @@ export default function BusApp() {
                       </div>
                     ) : (
                       <div className="flex flex-col gap-3">
-                        {/* Day type selector */}
                         <div className="flex flex-wrap gap-1.5">
                           {dayTypes.map((dt) => (
                             <button
                               key={dt}
                               type="button"
                               onClick={() => setSelectedDayType(dt)}
-                              className={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                              className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                                 selectedDayType === dt
-                                  ? 'border-emerald-500 app-accent-bg'
+                                  ? 'border-emerald-600 app-accent-bg'
                                   : 'app-border app-subtle hover:opacity-85'
                               }`}
                             >
@@ -1383,14 +1472,16 @@ export default function BusApp() {
                             return mins !== null && mins >= currentBahiaMin;
                           });
                           return (
-                            <section key={origin} className="rounded-xl border app-border app-surface p-3">
+                            <section
+                              key={origin}
+                              className="rounded-xl border app-border app-surface p-3"
+                            >
                               <h3 className="mb-2 text-xs font-bold">{origin}</h3>
                               <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-5">
                                 {times.map((time, idx) => {
                                   const isNext = idx === nextIdx;
                                   const mins = parseHHMM(time);
-                                  const isPast =
-                                    mins !== null && mins < currentBahiaMin;
+                                  const isPast = mins !== null && mins < currentBahiaMin;
                                   return (
                                     <span
                                       key={`${origin}-${time}-${idx}`}
@@ -1398,7 +1489,7 @@ export default function BusApp() {
                                         isNext
                                           ? 'app-accent-bg shadow-sm'
                                           : isPast
-                                            ? 'app-subtle app-text-muted opacity-60'
+                                            ? 'app-subtle app-text-muted opacity-55'
                                             : 'app-subtle'
                                       }`}
                                     >
@@ -1414,14 +1505,10 @@ export default function BusApp() {
                     )}
                   </div>
                 ) : (
-                  /* All Lines Directory */
                   <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between px-0.5">
-                      <h2 className="text-xs font-bold uppercase tracking-wider app-text-muted">
-                        Linhas de Feira de Santana ({filteredLines.length})
-                      </h2>
-                    </div>
-
+                    <h2 className="px-0.5 text-xs font-bold uppercase tracking-wider app-text-muted">
+                      Linhas de Feira de Santana ({filteredLines.length})
+                    </h2>
                     {loadingLines ? (
                       <div className="flex items-center justify-center gap-2 py-8 text-xs app-text-muted">
                         <Loader2 className="h-4 w-4 animate-spin app-accent-text" />
@@ -1438,7 +1525,7 @@ export default function BusApp() {
                             <button
                               type="button"
                               onClick={() => handleSelectLine(line)}
-                              className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-2.5 py-2 text-left transition hover:border-emerald-500 cursor-pointer"
+                              className="flex w-full items-center gap-2.5 rounded-xl border app-border app-surface px-2.5 py-2.5 text-left transition hover:border-emerald-600 cursor-pointer"
                             >
                               <span className="inline-flex min-w-[48px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-extrabold app-accent-soft">
                                 {line.sgl}
@@ -1460,12 +1547,345 @@ export default function BusApp() {
             )}
           </div>
 
+          {/* ROTAS (ROUTE PLANNER) TAB */}
+          <div role="tabpanel" aria-labelledby="tab-rotas" hidden={activeTab !== 'rotas'}>
+            {activeTab === 'rotas' && (
+              <div className="flex flex-col gap-3 p-3">
+                {/* Origin / Destination Composer */}
+                <div className="relative rounded-2xl border app-border app-subtle p-2">
+                  <div className="flex flex-col gap-2 pr-10">
+                    {/* Origin row */}
+                    <div className="relative flex items-center gap-2 rounded-xl border app-border app-surface px-2.5">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600 ring-4 ring-emerald-500/20" />
+                      <input
+                        type="text"
+                        value={originText}
+                        onChange={(e) => {
+                          setOriginText(e.target.value);
+                          setRouteOrigin(null);
+                        }}
+                        onFocus={() => setActivePlaceField('origin')}
+                        onBlur={() => setTimeout(() => setActivePlaceField(null), 200)}
+                        placeholder="Origem (ex: Tomba, UEFS…)"
+                        aria-label="Endereço ou local de origem"
+                        className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleUseGpsForOrigin}
+                        title="Usar meu GPS como origem"
+                        aria-label="Usar meu GPS como origem"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-text-muted app-hover cursor-pointer"
+                      >
+                        <Crosshair className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickMode('origin');
+                          setSheetSnap('peek');
+                        }}
+                        title="Escolher origem no mapa"
+                        aria-label="Escolher origem no mapa"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-text-muted app-hover cursor-pointer"
+                      >
+                        <MapPin className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {/* Destination row */}
+                    <div className="relative flex items-center gap-2 rounded-xl border app-border app-surface px-2.5">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600 ring-4 ring-rose-500/20" />
+                      <input
+                        type="text"
+                        value={destText}
+                        onChange={(e) => {
+                          setDestText(e.target.value);
+                          setRouteDest(null);
+                        }}
+                        onFocus={() => setActivePlaceField('destination')}
+                        onBlur={() => setTimeout(() => setActivePlaceField(null), 200)}
+                        placeholder="Destino (ex: Boulevard, Centro…)"
+                        aria-label="Endereço ou local de destino"
+                        className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickMode('destination');
+                          setSheetSnap('peek');
+                        }}
+                        title="Escolher destino no mapa"
+                        aria-label="Escolher destino no mapa"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-text-muted app-hover cursor-pointer"
+                      >
+                        <MapPin className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Swap button */}
+                  <button
+                    type="button"
+                    onClick={handleSwapEndpoints}
+                    aria-label="Inverter origem e destino"
+                    title="Inverter origem e destino"
+                    className="absolute right-1.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border app-border app-surface shadow-sm transition app-hover cursor-pointer"
+                  >
+                    <ArrowUpDown className="h-4 w-4 app-accent-text" />
+                  </button>
+
+                  {/* Suggestions dropdown */}
+                  {activePlaceField && (
+                    <div className="mt-2 max-h-52 overflow-y-auto rounded-xl border app-border app-surface p-1 shadow-lg custom-scroll">
+                      {loadingSuggestions ? (
+                        <div className="flex items-center justify-center gap-2 py-3 text-xs app-text-muted">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin app-accent-text" />
+                          Buscando locais em Feira de Santana…
+                        </div>
+                      ) : placeSuggestions.length === 0 ? (
+                        <p className="px-3 py-2 text-xs app-text-muted">
+                          Nenhum local encontrado. Tente outro nome ou toque no ícone de pino.
+                        </p>
+                      ) : (
+                        placeSuggestions.map((place) => (
+                          <button
+                            key={place.id}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const picked: SelectedPlace = {
+                                lat: place.lat,
+                                lon: place.lon,
+                                label: place.label,
+                              };
+                              if (activePlaceField === 'origin') {
+                                setOriginText(place.label);
+                                setRouteOrigin(picked);
+                              } else {
+                                setDestText(place.label);
+                                setRouteDest(picked);
+                              }
+                              setActivePlaceField(null);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition app-hover cursor-pointer"
+                          >
+                            <MapPin
+                              className={`h-4 w-4 shrink-0 ${
+                                place.source === 'landmark'
+                                  ? 'app-accent-text'
+                                  : 'app-text-muted'
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold">{place.label}</p>
+                              <p className="truncate text-[11px] app-text-muted">
+                                {place.subtitle}
+                              </p>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick route presets */}
+                {!planningRoute && plannedRoutes.length === 0 && !routeError && (
+                  <div className="flex flex-col gap-2">
+                    <p className="px-0.5 text-[11px] font-semibold uppercase tracking-wider app-text-muted">
+                      Sugestões rápidas
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        {
+                          label: 'Tomba → UEFS',
+                          o: { lat: -12.2836, lon: -38.9571, label: 'Tomba' },
+                          d: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+                        },
+                        {
+                          label: 'Term. Central → Boulevard',
+                          o: { lat: -12.2598, lon: -38.9615, label: 'Terminal Central' },
+                          d: { lat: -12.2528, lon: -38.9384, label: 'Boulevard' },
+                        },
+                        {
+                          label: 'Feiraguay → UEFS',
+                          o: { lat: -12.2591, lon: -38.9686, label: 'Feiraguay' },
+                          d: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+                        },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setOriginText(preset.o.label);
+                            setDestText(preset.d.label);
+                            setRouteOrigin(preset.o);
+                            setRouteDest(preset.d);
+                          }}
+                          className="rounded-full border app-border app-surface px-3 py-1.5 text-xs font-semibold transition hover:border-emerald-600 cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mt-1 px-0.5 text-[11px] app-text-muted">
+                      Motor próprio usando o grafo de paradas do SIU Mobile FSA + caminhadas reais via OSRM. Tempos dentro do ônibus são estimados.
+                    </p>
+                  </div>
+                )}
+
+                {planningRoute && (
+                  <div className="flex items-center justify-center gap-2 rounded-xl border app-border py-6 text-xs app-text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin app-accent-text" />
+                    Calculando melhores rotas e caminhadas…
+                  </div>
+                )}
+
+                {routeError && (
+                  <div className="rounded-xl border border-amber-500/30 p-3 text-xs app-badge-warn">
+                    {routeError}
+                  </div>
+                )}
+
+                {plannedRoutes.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between px-0.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider app-text-muted">
+                        Melhores opções ({plannedRoutes.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={clearPlannedRoute}
+                        className="text-xs font-semibold app-accent-text hover:underline cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+
+                    {plannedRoutes.map((route) => {
+                      const isSelected = route.id === selectedRouteId;
+                      return (
+                        <div
+                          key={route.id}
+                          className={`rounded-2xl border transition ${
+                            isSelected
+                              ? 'border-emerald-600 app-surface shadow-md'
+                              : 'app-border app-surface opacity-90 hover:opacity-100'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedRouteId(route.id);
+                              setFitNonce((n) => n + 1);
+                            }}
+                            className="flex w-full flex-col gap-2 p-3 text-left cursor-pointer"
+                          >
+                            {/* Top summary row */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-base font-extrabold tabular-nums">
+                                  {route.totalMinutes} min
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                                    route.transfers === 0
+                                      ? 'app-badge-direct'
+                                      : 'app-badge-transfer'
+                                  }`}
+                                >
+                                  {route.transfers === 0 ? 'Direta' : '1 baldeação'}
+                                </span>
+                              </div>
+                              <span className="flex items-center gap-1 text-[11px] font-medium app-text-muted tabular-nums">
+                                <Footprints className="h-3.5 w-3.5" />
+                                {formatDistance(route.totalWalkMeters)}
+                              </span>
+                            </div>
+
+                            {/* Timeline chips */}
+                            <div className="flex flex-wrap items-center gap-1">
+                              {route.legs.map((leg, i) => (
+                                <span key={i} className="inline-flex items-center gap-1">
+                                  {i > 0 && (
+                                    <span className="text-[10px] app-text-muted">→</span>
+                                  )}
+                                  {leg.type === 'walk' ? (
+                                    <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold app-walk-pill">
+                                      <Footprints className="h-3 w-3" />
+                                      {leg.durationMinutes}m
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-extrabold app-accent-bg">
+                                      <Bus className="h-3 w-3" />
+                                      {leg.sgl}
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
+                            </div>
+                          </button>
+
+                          {/* Expanded leg details */}
+                          {isSelected && (
+                            <div className="flex flex-col gap-2 border-t app-border px-3 py-2.5">
+                              {route.legs.map((leg, idx) => (
+                                <div key={idx} className="flex items-start gap-2.5 text-xs">
+                                  {leg.type === 'walk' ? (
+                                    <>
+                                      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full app-walk-pill">
+                                        <Footprints className="h-3.5 w-3.5" />
+                                      </span>
+                                      <div className="min-w-0 flex-1">
+                                        <p className="font-semibold">
+                                          Caminhe {formatDistance(leg.distanceMeters)} ({leg.durationMinutes} min)
+                                        </p>
+                                        <p className="truncate text-[11px] app-text-muted">
+                                          Até {leg.toLabel}
+                                        </p>
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span className="mt-0.5 inline-flex h-6 min-w-[38px] shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-extrabold app-accent-bg">
+                                        {leg.sgl}
+                                      </span>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <p className="font-semibold">
+                                            Linha {leg.sgl} · ~{leg.estimatedMinutes} min ({leg.stopCount} paradas)
+                                          </p>
+                                          {leg.livePrevText && (
+                                            <span className="rounded-full px-2 py-0.5 text-[10px] font-bold app-badge-direct">
+                                              Ao vivo: {leg.livePrevText}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="truncate text-[11px] app-text-muted">
+                                          Embarque: {leg.boardStop.nome}
+                                        </p>
+                                        <p className="truncate text-[11px] app-text-muted">
+                                          Desembarque: {leg.alightStop.nome}
+                                        </p>
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* FAVORITOS TAB */}
-          <div
-            role="tabpanel"
-            aria-labelledby="tab-favoritos"
-            hidden={activeTab !== 'favoritos'}
-          >
+          <div role="tabpanel" aria-labelledby="tab-favoritos" hidden={activeTab !== 'favoritos'}>
             {activeTab === 'favoritos' && (
               <div className="p-3">
                 {favorites.length === 0 ? (
@@ -1495,17 +1915,13 @@ export default function BusApp() {
                                 lon: fav.lon,
                               });
                             } else {
-                              handleSelectLine({
-                                cod: fav.cod,
-                                sgl: fav.sgl,
-                                nom: fav.nom,
-                              });
+                              handleSelectLine({ cod: fav.cod, sgl: fav.sgl, nom: fav.nom });
                             }
                           }}
                           className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                         >
                           {fav.type === 'stop' ? (
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-accent-soft">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-accent-soft">
                               <MapPin className="h-4 w-4" />
                             </span>
                           ) : (
@@ -1518,9 +1934,7 @@ export default function BusApp() {
                               {fav.type === 'stop' ? fav.nome : fav.nom}
                             </p>
                             <p className="text-[11px] app-text-muted">
-                              {fav.type === 'stop'
-                                ? `Parada #${fav.cod}`
-                                : `Linha ${fav.sgl}`}
+                              {fav.type === 'stop' ? `Parada #${fav.cod}` : `Linha ${fav.sgl}`}
                             </p>
                           </div>
                         </button>
@@ -1528,13 +1942,11 @@ export default function BusApp() {
                           type="button"
                           onClick={() =>
                             persistFavorites(
-                              favorites.filter(
-                                (f) => !(f.type === fav.type && f.cod === fav.cod)
-                              )
+                              favorites.filter((f) => !(f.type === fav.type && f.cod === fav.cod))
                             )
                           }
                           aria-label="Remover favorito"
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-text-muted transition hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl app-text-muted transition hover:bg-red-500/10 hover:text-red-500 md:h-9 md:w-9 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>

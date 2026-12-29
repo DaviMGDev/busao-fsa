@@ -1,4 +1,5 @@
 import { metric } from '@vercel/functions';
+import { getStopsForLine } from './transit-graph';
 import type {
   ArrivalPrediction,
   BusLine,
@@ -101,7 +102,7 @@ async function fetchSiu<T>(
   }
 }
 
-function parsePythonDictObject(token: string): Record<string, string> | null {
+export function parsePythonDictObject(token: string): Record<string, string> | null {
   try {
     // Replace single-quoted keys/values safely without breaking apostrophes inside names
     const normalized = token.replace(/'([^']*)'/g, (_, inner: string) =>
@@ -119,7 +120,7 @@ function parsePythonDictObject(token: string): Record<string, string> | null {
   }
 }
 
-function parsePredictionTime(prev: string): {
+export function parsePredictionTime(prev: string): {
   minutes: number | null;
   departureTime: string | null;
 } {
@@ -552,9 +553,12 @@ export async function getLinhaDetalhes(
     }
   }
 
-  const paradas: BusStop[] = [];
-  const seenStops = new Set<number>();
-  if (stopsCoordRes.status === 'fulfilled') {
+  // Prefer the verified SIU Mobile transit graph (fixes TACOM's buggy buscarParadasPorLinhaComCoordenadas)
+  const graphStops = getStopsForLine(cod);
+  const paradas: BusStop[] = [...graphStops];
+
+  if (paradas.length === 0 && stopsCoordRes.status === 'fulfilled') {
+    const seenStops = new Set<number>();
     for (const p of stopsCoordRes.value.paradas ?? []) {
       const stopCod = Number(p.cod);
       const lat = Number(p.y);

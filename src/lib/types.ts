@@ -106,3 +106,81 @@ export interface FavoriteLine {
 }
 
 export type FavoriteItem = FavoriteStop | FavoriteLine;
+
+// ---- Route Planner & Transit Graph ----
+
+export interface TransitGraphDirection {
+  sent: string;
+  stops: number[];
+}
+
+export interface TransitGraphLine {
+  cod: number;
+  sgl: string;
+  nom: string;
+  dirs: TransitGraphDirection[];
+}
+
+export interface TransitGraph {
+  generatedAt: string;
+  lineCount: number;
+  stopCount: number;
+  stops: Record<string, [number, number, string]>; // [lat, lon, nome]
+  lines: TransitGraphLine[];
+}
+
+export interface GeocodedPlace {
+  id: string;
+  label: string;
+  subtitle: string;
+  lat: number;
+  lon: number;
+  source: 'landmark' | 'photon';
+}
+
+export interface RouteLegWalk {
+  type: 'walk';
+  fromLabel: string;
+  toLabel: string;
+  distanceMeters: number;
+  durationMinutes: number;
+  points: [number, number][]; // [lat, lon]
+}
+
+export interface RouteLegBus {
+  type: 'bus';
+  codLinha: number;
+  sgl: string;
+  nom: string;
+  sent: string;
+  boardStop: { cod: number; nome: string; lat: number; lon: number };
+  alightStop: { cod: number; nome: string; lat: number; lon: number };
+  stopCount: number;
+  estimatedMinutes: number;
+  liveWaitMinutes?: number | null;
+  livePrevText?: string | null;
+  points: [number, number][]; // [lat, lon]
+}
+
+export type RouteLeg = RouteLegWalk | RouteLegBus;
+
+export interface PlannedRoute {
+  id: string;
+  transfers: number;
+  totalMinutes: number;
+  totalWalkMeters: number;
+  transferLabel?: string;
+  transferPoint?: { lat: number; lon: number; nome: string };
+  legs: RouteLeg[];
+}
+
+export interface RoutePlanResponse {
+  origin: { lat: number; lon: number; label?: string };
+  destination: { lat: number; lon: number; label?: string };
+  routes: PlannedRoute[];
+  graphMeta: {
+    generatedAt: string;
+    lineCount: number;
+    stopCount: number;
+  };
+}

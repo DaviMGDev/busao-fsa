@@ -1,9 +1,15 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import L from 'leaflet';
+import maplibregl, { type GeoJSONSource, type LngLatBoundsLike } from 'maplibre-gl';
 import { FSA_CENTER, ROUTE_COLORS } from '@/lib/fsa-places';
-import type { BusStop, BusVehicle, ItineraryRoute } from '@/lib/types';
+import { getBusaoMapStyle } from '@/lib/map-style';
+import type {
+  BusStop,
+  BusVehicle,
+  ItineraryRoute,
+  PlannedRoute,
+} from '@/lib/types';
 import type { ResolvedTheme } from './ThemeToggle';
 
 export interface MapFlyTarget {
@@ -22,16 +28,16 @@ interface BusMapProps {
   itineraries: ItineraryRoute[];
   vehicles: BusVehicle[];
   activeLineSigla: string | null;
+  plannedRoute: PlannedRoute | null;
+  routeOrigin: { lat: number; lon: number; label?: string } | null;
+  routeDestination: { lat: number; lon: number; label?: string } | null;
+  pickMode: 'origin' | 'destination' | null;
   flyTarget: MapFlyTarget | null;
   fitNonce: number;
   onStopClick: (stop: BusStop) => void;
   onMapClick: (lat: number, lon: number) => void;
   onMapReady?: (actions: { zoomIn: () => void; zoomOut: () => void }) => void;
 }
-
-const TILE_OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const TILE_ATTR =
-  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
 
 function escapeHtml(text: string): string {
   return text
@@ -42,47 +48,184 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function createBusIcon(vehicle: BusVehicle, fallbackSigla: string | null, color: string): L.DivIcon {
-  const label = escapeHtml(
-    (fallbackSigla || vehicle.descricao || 'BUS').slice(0, 5)
-  );
-  const rotation = Number.isFinite(vehicle.direcao) ? vehicle.direcao : 0;
-
-  return L.divIcon({
-    className: '',
-    iconSize: [44, 44],
-    iconAnchor: [22, 22],
-    popupAnchor: [0, -20],
-    html: `
-      <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
-        <span class="bus-marker-pulse" style="position:absolute;inset:4px;border-radius:9999px;background:${color};opacity:0.4;"></span>
-        <div style="position:absolute;inset:0;transform:rotate(${rotation}deg);display:flex;align-items:flex-start;justify-content:center;pointer-events:none;">
-          <svg width="14" height="10" viewBox="0 0 14 10" style="margin-top:-1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.45));">
-            <path d="M7 0L14 10H0L7 0Z" fill="${color}" stroke="#ffffff" stroke-width="1.2"/>
-          </svg>
-        </div>
-        <div style="position:relative;min-width:30px;height:30px;padding:0 5px;border-radius:9999px;background:${color};border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:800;font-size:10px;letter-spacing:-0.02em;line-height:1;">
-          ${label}
-        </div>
-      </div>
-    `,
-  });
+function circleGeoJson(
+  lat: number,
+  lon: number,
+  radiusMeters: number,
+  steps = 48
+): GeoJSON.FeatureCollection {
+  const coords: [number, number][] = [];
+  const dLat = radiusMeters / 111320;
+  const dLon = radiusMeters / (111320 * Math.cos((lat * Math.PI) / 180));
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * Math.PI * 2;
+    coords.push([lon + Math.cos(angle) * dLon, lat + Math.sin(angle) * dLat]);
+  }
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'Polygon', coordinates: [coords] },
+      },
+    ],
+  };
 }
 
-function createStopIcon(selected: boolean, lineMode: boolean): L.DivIcon {
-  const size = selected ? 20 : lineMode ? 12 : 14;
-  const bg = selected ? '#059669' : lineMode ? '#ffffff' : '#0f766e';
-  const border = selected ? '#ffffff' : lineMode ? '#059669' : '#ffffff';
-  const ring = selected
-    ? 'box-shadow:0 0 0 5px rgba(5,150,105,0.28),0 2px 8px rgba(0,0,0,0.35);'
-    : 'box-shadow:0 2px 5px rgba(0,0,0,0.28);';
+function emptyFC(): GeoJSON.FeatureCollection {
+  return { type: 'FeatureCollection', features: [] };
+}
 
-  return L.divIcon({
-    className: '',
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2],
-    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};border:${selected ? 3 : 2.5}px solid ${border};${ring}transition:transform 0.15s ease;"></div>`,
-  });
+function makeBusMarkerEl(vehicle: BusVehicle, fallbackSigla: string | null, color: string): HTMLDivElement {
+  const el = document.createElement('div');
+  const label = escapeHtml((fallbackSigla || vehicle.descricao || 'BUS').slice(0, 5));
+  const rotation = Number.isFinite(vehicle.direcao) ? vehicle.direcao : 0;
+  el.style.width = '44px';
+  el.style.height = '44px';
+  el.style.cursor = 'pointer';
+  el.innerHTML = `
+    <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
+      <span class="bus-marker-pulse" style="position:absolute;inset:4px;border-radius:9999px;background:${color};opacity:0.4;"></span>
+      <div style="position:absolute;inset:0;transform:rotate(${rotation}deg);display:flex;align-items:flex-start;justify-content:center;pointer-events:none;">
+        <svg width="14" height="10" viewBox="0 0 14 10" style="margin-top:-1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.45));">
+          <path d="M7 0L14 10H0L7 0Z" fill="${color}" stroke="#ffffff" stroke-width="1.2"/>
+        </svg>
+      </div>
+      <div style="position:relative;min-width:30px;height:30px;padding:0 5px;border-radius:9999px;background:${color};border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:800;font-size:10px;letter-spacing:-0.02em;line-height:1;">
+        ${label}
+      </div>
+    </div>
+  `;
+  return el;
+}
+
+function makePinEl(text: string, bg: string, size = 30): HTMLDivElement {
+  const el = document.createElement('div');
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.style.borderRadius = '9999px';
+  el.style.background = bg;
+  el.style.border = '3px solid #ffffff';
+  el.style.boxShadow = '0 4px 12px rgba(0,0,0,0.32)';
+  el.style.display = 'flex';
+  el.style.alignItems = 'center';
+  el.style.justifyContent = 'center';
+  el.style.color = '#ffffff';
+  el.style.fontSize = size <= 26 ? '11px' : '12px';
+  el.style.fontWeight = '800';
+  el.textContent = text;
+  return el;
+}
+
+function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
+  const isDark = theme === 'dark';
+  const walkColor = isDark ? '#94a3b8' : '#475569';
+  const casingColor = isDark ? '#0b1215' : '#ffffff';
+
+  if (!map.getSource('radius-src')) {
+    map.addSource('radius-src', { type: 'geojson', data: emptyFC() });
+    map.addLayer({
+      id: 'radius-fill',
+      type: 'fill',
+      source: 'radius-src',
+      paint: { 'fill-color': '#047857', 'fill-opacity': 0.07 },
+    });
+    map.addLayer({
+      id: 'radius-line',
+      type: 'line',
+      source: 'radius-src',
+      paint: {
+        'line-color': isDark ? '#10b981' : '#047857',
+        'line-width': 1.5,
+        'line-opacity': 0.45,
+        'line-dasharray': [4, 4],
+      },
+    });
+  }
+
+  if (!map.getSource('routes-src')) {
+    map.addSource('routes-src', { type: 'geojson', data: emptyFC() });
+    map.addLayer({
+      id: 'routes-casing',
+      type: 'line',
+      source: 'routes-src',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: {
+        'line-color': casingColor,
+        'line-width': 8,
+        'line-opacity': 0.8,
+      },
+    });
+    map.addLayer({
+      id: 'routes-line',
+      type: 'line',
+      source: 'routes-src',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': 4.5,
+        'line-opacity': 0.94,
+      },
+    });
+  }
+
+  if (!map.getSource('walk-src')) {
+    map.addSource('walk-src', { type: 'geojson', data: emptyFC() });
+    map.addLayer({
+      id: 'walk-line',
+      type: 'line',
+      source: 'walk-src',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: {
+        'line-color': walkColor,
+        'line-width': 3.5,
+        'line-dasharray': [1.8, 1.8],
+        'line-opacity': 0.9,
+      },
+    });
+  }
+
+  if (!map.getSource('stops-src')) {
+    map.addSource('stops-src', { type: 'geojson', data: emptyFC() });
+    map.addLayer({
+      id: 'stops-circle',
+      type: 'circle',
+      source: 'stops-src',
+      paint: {
+        'circle-radius': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          9.5,
+          ['boolean', ['get', 'lineMode'], false],
+          5.5,
+          6.5,
+        ],
+        'circle-color': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          isDark ? '#10b981' : '#047857',
+          ['boolean', ['get', 'lineMode'], false],
+          '#ffffff',
+          '#0f766e',
+        ],
+        'circle-stroke-width': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          3,
+          2.2,
+        ],
+        'circle-stroke-color': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          '#ffffff',
+          ['boolean', ['get', 'lineMode'], false],
+          isDark ? '#10b981' : '#047857',
+          '#ffffff',
+        ],
+      },
+    });
+  }
 }
 
 export default function BusMap({
@@ -94,6 +237,10 @@ export default function BusMap({
   itineraries,
   vehicles,
   activeLineSigla,
+  plannedRoute,
+  routeOrigin,
+  routeDestination,
+  pickMode,
   flyTarget,
   fitNonce,
   onStopClick,
@@ -101,173 +248,296 @@ export default function BusMap({
   onMapReady,
 }: BusMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const tileRef = useRef<L.TileLayer | null>(null);
-  const stopsLayerRef = useRef<L.LayerGroup | null>(null);
-  const routeLayerRef = useRef<L.LayerGroup | null>(null);
-  const vehiclesLayerRef = useRef<L.LayerGroup | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const styleReadyRef = useRef(false);
+  const currentThemeRef = useRef<ResolvedTheme>(theme);
+  const stopsMapRef = useRef<Map<number, BusStop>>(new Map());
+  const busMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const pinMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
 
   const onStopClickRef = useRef(onStopClick);
   const onMapClickRef = useRef(onMapClick);
   onStopClickRef.current = onStopClick;
   onMapClickRef.current = onMapClick;
 
-  // Initialize Leaflet map once
+  const latestDataRef = useRef({
+    theme,
+    stops,
+    selectedStopCod,
+    searchCenter,
+    itineraries,
+    activeLineSigla,
+    plannedRoute,
+  });
+  latestDataRef.current = {
+    theme,
+    stops,
+    selectedStopCod,
+    searchCenter,
+    itineraries,
+    activeLineSigla,
+    plannedRoute,
+  };
+
+  function syncGeoJsonSources(map: maplibregl.Map) {
+    if (!styleReadyRef.current) return;
+    const d = latestDataRef.current;
+    ensureDynamicLayers(map, d.theme);
+
+    // Search radius
+    const radiusSrc = map.getSource('radius-src') as GeoJSONSource | undefined;
+    if (radiusSrc) {
+      if (d.searchCenter && !d.activeLineSigla && !d.plannedRoute) {
+        radiusSrc.setData(circleGeoJson(d.searchCenter.lat, d.searchCenter.lon, 1000));
+      } else {
+        radiusSrc.setData(emptyFC());
+      }
+    }
+
+    // Bus route lines & walking dashed legs
+    const routesSrc = map.getSource('routes-src') as GeoJSONSource | undefined;
+    const walkSrc = map.getSource('walk-src') as GeoJSONSource | undefined;
+    const routeFeatures: GeoJSON.Feature[] = [];
+    const walkFeatures: GeoJSON.Feature[] = [];
+
+    if (d.plannedRoute) {
+      let busColorIdx = 0;
+      for (const leg of d.plannedRoute.legs) {
+        if (leg.points.length < 2) continue;
+        const coords = leg.points.map(([lat, lon]) => [lon, lat]);
+        if (leg.type === 'walk') {
+          walkFeatures.push({
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: coords },
+          });
+        } else {
+          routeFeatures.push({
+            type: 'Feature',
+            properties: { color: ROUTE_COLORS[busColorIdx % ROUTE_COLORS.length] },
+            geometry: { type: 'LineString', coordinates: coords },
+          });
+          busColorIdx++;
+        }
+      }
+    } else {
+      d.itineraries.forEach((it, idx) => {
+        if (it.points.length < 2) return;
+        routeFeatures.push({
+          type: 'Feature',
+          properties: { color: ROUTE_COLORS[idx % ROUTE_COLORS.length] },
+          geometry: {
+            type: 'LineString',
+            coordinates: it.points.map(([lat, lon]) => [lon, lat]),
+          },
+        });
+      });
+    }
+
+    routesSrc?.setData({ type: 'FeatureCollection', features: routeFeatures });
+    walkSrc?.setData({ type: 'FeatureCollection', features: walkFeatures });
+
+    // Stop points
+    const stopsSrc = map.getSource('stops-src') as GeoJSONSource | undefined;
+    const lineMode = Boolean(d.activeLineSigla);
+    const stopMap = new Map<number, BusStop>();
+    const stopFeatures: GeoJSON.Feature[] = [];
+
+    if (!d.plannedRoute) {
+      for (const s of d.stops) {
+        stopMap.set(s.cod, s);
+        stopFeatures.push({
+          type: 'Feature',
+          properties: {
+            cod: s.cod,
+            nome: s.nome,
+            selected: s.cod === d.selectedStopCod,
+            lineMode,
+          },
+          geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+        });
+      }
+    } else {
+      // Show boarding/alighting stops of planned route
+      for (const leg of d.plannedRoute.legs) {
+        if (leg.type !== 'bus') continue;
+        for (const s of [leg.boardStop, leg.alightStop]) {
+          if (stopMap.has(s.cod)) continue;
+          const full: BusStop = { cod: s.cod, siu: '', nome: s.nome, lat: s.lat, lon: s.lon };
+          stopMap.set(s.cod, full);
+          stopFeatures.push({
+            type: 'Feature',
+            properties: {
+              cod: s.cod,
+              nome: s.nome,
+              selected: true,
+              lineMode: false,
+            },
+            geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+          });
+        }
+      }
+    }
+    stopsMapRef.current = stopMap;
+    stopsSrc?.setData({ type: 'FeatureCollection', features: stopFeatures });
+  }
+
+  // Initialize MapLibre once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    let disposed = false;
 
-    const map = L.map(containerRef.current, {
-      center: FSA_CENTER,
-      zoom: 14,
-      zoomControl: false,
-      preferCanvas: true,
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: {
+        version: 8,
+        sources: {},
+        layers: [
+          {
+            id: 'bg-initial',
+            type: 'background',
+            paint: { 'background-color': theme === 'dark' ? '#0c1418' : '#eef3f1' },
+          },
+        ],
+      },
+      center: [FSA_CENTER[1], FSA_CENTER[0]], // [lon, lat]
+      zoom: 13.5,
+      attributionControl: { compact: true },
     });
 
-    const tile = L.tileLayer(TILE_OSM, {
-      attribution: TILE_ATTR,
-      maxZoom: 19,
-    }).addTo(map);
+    const popup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 12,
+    });
 
-    routeLayerRef.current = L.layerGroup().addTo(map);
-    stopsLayerRef.current = L.layerGroup().addTo(map);
-    markersLayerRef.current = L.layerGroup().addTo(map);
-    vehiclesLayerRef.current = L.layerGroup().addTo(map);
+    map.on('mouseenter', 'stops-circle', (e) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const feat = e.features?.[0];
+      if (!feat || feat.geometry.type !== 'Point') return;
+      const nome = String(feat.properties?.nome ?? '');
+      popup
+        .setLngLat(feat.geometry.coordinates as [number, number])
+        .setHTML(`<div style="font-size:12px;font-weight:600;">${escapeHtml(nome)}</div>`)
+        .addTo(map);
+    });
 
-    map.on('click', (e: L.LeafletMouseEvent) => {
-      onMapClickRef.current(e.latlng.lat, e.latlng.lng);
+    map.on('mouseleave', 'stops-circle', () => {
+      map.getCanvas().style.cursor = '';
+      popup.remove();
+    });
+
+    map.on('click', (e) => {
+      const stopFeatures = map.getLayer('stops-circle')
+        ? map.queryRenderedFeatures(e.point, { layers: ['stops-circle'] })
+        : [];
+      if (stopFeatures.length > 0) {
+        const cod = Number(stopFeatures[0].properties?.cod);
+        const stop = stopsMapRef.current.get(cod);
+        if (stop) {
+          onStopClickRef.current(stop);
+          return;
+        }
+      }
+      onMapClickRef.current(e.lngLat.lat, e.lngLat.lng);
+    });
+
+    map.on('style.load', () => {
+      styleReadyRef.current = true;
+      syncGeoJsonSources(map);
     });
 
     mapRef.current = map;
-    tileRef.current = tile;
-
     onMapReady?.({
       zoomIn: () => map.zoomIn(),
       zoomOut: () => map.zoomOut(),
     });
 
+    getBusaoMapStyle(theme)
+      .then((customStyle) => {
+        if (disposed || !mapRef.current) return;
+        currentThemeRef.current = theme;
+        styleReadyRef.current = false;
+        map.setStyle(customStyle);
+      })
+      .catch(() => {
+        // Keep fallback background
+      });
+
     return () => {
+      disposed = true;
+      popup.remove();
+      busMarkersRef.current.forEach((m) => m.remove());
+      pinMarkersRef.current.forEach((m) => m.remove());
+      userMarkerRef.current?.remove();
       map.remove();
       mapRef.current = null;
-      tileRef.current = null;
+      styleReadyRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Render search center and user GPS dot
+  // Switch vector style on theme change
   useEffect(() => {
-    const group = markersLayerRef.current;
-    if (!group) return;
-    group.clearLayers();
-
-    if (searchCenter && !activeLineSigla) {
-      L.circle([searchCenter.lat, searchCenter.lon], {
-        radius: 1000,
-        color: '#059669',
-        weight: 1.5,
-        opacity: 0.45,
-        fillColor: '#059669',
-        fillOpacity: 0.06,
-        dashArray: '5 6',
-        interactive: false,
-      }).addTo(group);
-
-      L.circleMarker([searchCenter.lat, searchCenter.lon], {
-        radius: 5,
-        color: '#ffffff',
-        weight: 2,
-        fillColor: '#059669',
-        fillOpacity: 0.9,
-        interactive: false,
-      }).addTo(group);
-    }
-
-    if (userLocation) {
-      const gpsIcon = L.divIcon({
-        className: '',
-        iconSize: [20, 20],
-        iconAnchor: [10, 10],
-        html: `
-          <div style="position:relative;width:20px;height:20px;display:flex;align-items:center;justify-content:center;">
-            <span class="bus-marker-pulse" style="position:absolute;inset:0;border-radius:9999px;background:#3b82f6;opacity:0.45;"></span>
-            <span style="position:relative;width:12px;height:12px;border-radius:9999px;background:#2563eb;border:2.5px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></span>
-          </div>
-        `,
-      });
-      L.marker([userLocation.lat, userLocation.lon], {
-        icon: gpsIcon,
-        zIndexOffset: 500,
+    const map = mapRef.current;
+    if (!map || currentThemeRef.current === theme) return;
+    let cancelled = false;
+    getBusaoMapStyle(theme)
+      .then((customStyle) => {
+        if (cancelled || !mapRef.current) return;
+        currentThemeRef.current = theme;
+        styleReadyRef.current = false;
+        map.setStyle(customStyle);
       })
-        .bindTooltip('Sua localização', { direction: 'top', className: 'stop-tooltip' })
-        .addTo(group);
-    }
-  }, [searchCenter, userLocation, activeLineSigla]);
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [theme]);
 
-  // Render route polylines
+  // Cursor hint during pickMode
   useEffect(() => {
-    const group = routeLayerRef.current;
-    if (!group) return;
-    group.clearLayers();
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = pickMode ? 'crosshair' : '';
+  }, [pickMode]);
 
-    itineraries.forEach((it, idx) => {
-      if (it.points.length < 2) return;
-      const color = ROUTE_COLORS[idx % ROUTE_COLORS.length];
-      // White/dark casing for contrast
-      L.polyline(it.points, {
-        color: theme === 'dark' ? '#0f172a' : '#ffffff',
-        weight: 8,
-        opacity: 0.75,
-        lineJoin: 'round',
-        lineCap: 'round',
-      }).addTo(group);
-
-      L.polyline(it.points, {
-        color,
-        weight: 4.5,
-        opacity: 0.92,
-        lineJoin: 'round',
-        lineCap: 'round',
-      }).addTo(group);
-    });
-  }, [itineraries, theme]);
-
-  // Render stops
+  // Sync GeoJSON data
   useEffect(() => {
-    const group = stopsLayerRef.current;
-    if (!group) return;
-    group.clearLayers();
+    const map = mapRef.current;
+    if (!map) return;
+    syncGeoJsonSources(map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [theme, stops, selectedStopCod, searchCenter, itineraries, activeLineSigla, plannedRoute]);
 
-    const lineMode = Boolean(activeLineSigla);
-    for (const stop of stops) {
-      const selected = stop.cod === selectedStopCod;
-      const marker = L.marker([stop.lat, stop.lon], {
-        icon: createStopIcon(selected, lineMode),
-        zIndexOffset: selected ? 600 : 100,
-      });
-
-      marker.bindTooltip(
-        `${escapeHtml(stop.nome)}${stop.siu ? ` · #${escapeHtml(stop.siu)}` : ''}`,
-        {
-          direction: 'top',
-          offset: [0, -8],
-          className: 'stop-tooltip',
-        }
-      );
-
-      marker.on('click', (e) => {
-        L.DomEvent.stopPropagation(e);
-        onStopClickRef.current(stop);
-      });
-
-      marker.addTo(group);
-    }
-  }, [stops, selectedStopCod, activeLineSigla]);
-
-  // Render live buses
+  // User GPS pulsing marker
   useEffect(() => {
-    const group = vehiclesLayerRef.current;
-    if (!group) return;
-    group.clearLayers();
+    const map = mapRef.current;
+    if (!map) return;
+    userMarkerRef.current?.remove();
+    userMarkerRef.current = null;
+    if (!userLocation) return;
+
+    const el = document.createElement('div');
+    el.style.cssText =
+      'position:relative;width:20px;height:20px;display:flex;align-items:center;justify-content:center;';
+    el.innerHTML = `
+      <span class="bus-marker-pulse" style="position:absolute;inset:0;border-radius:9999px;background:#3b82f6;opacity:0.45;"></span>
+      <span style="position:relative;width:12px;height:12px;border-radius:9999px;background:#2563eb;border:2.5px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></span>
+    `;
+    userMarkerRef.current = new maplibregl.Marker({ element: el })
+      .setLngLat([userLocation.lon, userLocation.lat])
+      .addTo(map);
+  }, [userLocation]);
+
+  // Live bus markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    busMarkersRef.current.forEach((m) => m.remove());
+    busMarkersRef.current = [];
+    if (plannedRoute) return;
 
     const itColorMap = new Map<number, string>();
     itineraries.forEach((it, idx) => {
@@ -276,58 +546,122 @@ export default function BusMap({
 
     for (const v of vehicles) {
       const color = itColorMap.get(v.codItinerario) ?? ROUTE_COLORS[0];
-      const marker = L.marker([v.lat, v.lon], {
-        icon: createBusIcon(v, activeLineSigla, color),
-        zIndexOffset: 900,
-      });
-
       const title = escapeHtml(activeLineSigla || v.descricao || 'Ônibus');
       const prefix = escapeHtml(v.numVeicGestor || '—');
-      const acess = v.acessivel ? '<div style="margin-top:2px;color:#059669;font-weight:600;">♿ Veículo acessível</div>' : '';
+      const acess = v.acessivel
+        ? '<div style="margin-top:2px;color:#047857;font-weight:600;">♿ Veículo acessível</div>'
+        : '';
 
-      marker.bindPopup(`
-        <div style="min-width:150px;font-size:12px;line-height:1.45;">
+      const popup = new maplibregl.Popup({ offset: 22 }).setHTML(`
+        <div style="min-width:140px;font-size:12px;line-height:1.45;">
           <div style="font-weight:700;font-size:14px;">Linha ${title}</div>
-          <div style="opacity:0.8;">Prefixo: <strong>${prefix}</strong></div>
+          <div style="opacity:0.85;">Prefixo: <strong>${prefix}</strong></div>
           <div style="opacity:0.75;">Itinerário: ${v.codItinerario}</div>
           ${acess}
         </div>
       `);
 
-      marker.addTo(group);
-    }
-  }, [vehicles, itineraries, activeLineSigla]);
+      const marker = new maplibregl.Marker({
+        element: makeBusMarkerEl(v, activeLineSigla, color),
+      })
+        .setLngLat([v.lon, v.lat])
+        .setPopup(popup)
+        .addTo(map);
 
-  // Handle explicit flyTo requests
+      busMarkersRef.current.push(marker);
+    }
+  }, [vehicles, itineraries, activeLineSigla, plannedRoute]);
+
+  // Route planner Origin / Destination / Transfer pins
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    pinMarkersRef.current.forEach((m) => m.remove());
+    pinMarkersRef.current = [];
+
+    if (routeOrigin) {
+      const m = new maplibregl.Marker({ element: makePinEl('A', '#047857', 30) })
+        .setLngLat([routeOrigin.lon, routeOrigin.lat])
+        .setPopup(
+          new maplibregl.Popup({ offset: 18 }).setHTML(
+            `<div style="font-size:12px;"><strong>Origem:</strong> ${escapeHtml(routeOrigin.label || 'Ponto A')}</div>`
+          )
+        )
+        .addTo(map);
+      pinMarkersRef.current.push(m);
+    }
+
+    if (routeDestination) {
+      const m = new maplibregl.Marker({ element: makePinEl('B', '#e11d48', 30) })
+        .setLngLat([routeDestination.lon, routeDestination.lat])
+        .setPopup(
+          new maplibregl.Popup({ offset: 18 }).setHTML(
+            `<div style="font-size:12px;"><strong>Destino:</strong> ${escapeHtml(routeDestination.label || 'Ponto B')}</div>`
+          )
+        )
+        .addTo(map);
+      pinMarkersRef.current.push(m);
+    }
+
+    if (plannedRoute?.transferPoint) {
+      const tp = plannedRoute.transferPoint;
+      const m = new maplibregl.Marker({ element: makePinEl('⇄', '#0284c7', 26) })
+        .setLngLat([tp.lon, tp.lat])
+        .setPopup(
+          new maplibregl.Popup({ offset: 16 }).setHTML(
+            `<div style="font-size:12px;"><strong>Baldeação:</strong> ${escapeHtml(tp.nome)}</div>`
+          )
+        )
+        .addTo(map);
+      pinMarkersRef.current.push(m);
+    }
+  }, [routeOrigin, routeDestination, plannedRoute]);
+
+  // Fly to explicit target
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !flyTarget) return;
-    map.flyTo([flyTarget.lat, flyTarget.lon], flyTarget.zoom ?? 16, {
-      duration: 0.7,
+    map.flyTo({
+      center: [flyTarget.lon, flyTarget.lat],
+      zoom: flyTarget.zoom ?? 15.5,
+      duration: 750,
     });
   }, [flyTarget]);
 
-  // Fit bounds when a line finishes loading
+  // Fit bounds when line or planned route updates
   useEffect(() => {
     const map = mapRef.current;
     if (!map || fitNonce === 0) return;
 
     const coords: [number, number][] = [];
-    for (const it of itineraries) {
-      for (const pt of it.points) coords.push(pt);
+    if (plannedRoute) {
+      for (const leg of plannedRoute.legs) {
+        for (const [lat, lon] of leg.points) coords.push([lon, lat]);
+      }
+      if (routeOrigin) coords.push([routeOrigin.lon, routeOrigin.lat]);
+      if (routeDestination) coords.push([routeDestination.lon, routeDestination.lat]);
+    } else {
+      for (const it of itineraries) {
+        for (const [lat, lon] of it.points) coords.push([lon, lat]);
+      }
+      if (coords.length === 0) {
+        for (const s of stops) coords.push([s.lon, s.lat]);
+      }
     }
-    if (coords.length === 0) {
-      for (const s of stops) coords.push([s.lat, s.lon]);
-    }
-    if (coords.length === 0) return;
 
-    const bounds = L.latLngBounds(coords);
+    if (coords.length < 2) return;
+    const bounds = coords.reduce(
+      (b, c) => b.extend(c),
+      new maplibregl.LngLatBounds(coords[0], coords[0])
+    );
+
     const isDesktop = window.innerWidth >= 768;
-    map.fitBounds(bounds, {
-      paddingTopLeft: isDesktop ? [430, 120] : [24, 120],
-      paddingBottomRight: isDesktop ? [60, 48] : [24, Math.round(window.innerHeight * 0.46)],
-      maxZoom: 15,
-      animate: true,
+    map.fitBounds(bounds as LngLatBoundsLike, {
+      padding: isDesktop
+        ? { top: 96, bottom: 56, left: 470, right: 72 }
+        : { top: 120, bottom: Math.round(window.innerHeight * 0.48), left: 32, right: 32 },
+      maxZoom: 15.5,
+      duration: 700,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitNonce]);
@@ -337,7 +671,7 @@ export default function BusMap({
       ref={containerRef}
       data-map-theme={theme}
       className="h-full w-full"
-      aria-label="Mapa interativo do transporte coletivo de Feira de Santana"
+      aria-label="Mapa vetorial interativo do transporte coletivo de Feira de Santana"
     />
   );
 }
