@@ -1,0 +1,268 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root {
+  --surface-light: #ffffff;
+  --surface-dark: #0f172a;
+  --surface-elevated-light: rgba(255, 255, 255, 0.94);
+  --surface-elevated-dark: rgba(15, 23, 42, 0.92);
+  --surface-subtle-light: #f1f5f9;
+  --surface-subtle-dark: #1e293b;
+  --text-primary-light: #0f172a;
+  --text-primary-dark: #f8fafc;
+  --text-secondary-light: #475569;
+  --text-secondary-dark: #94a3b8;
+  --border-light: rgba(15, 23, 42, 0.1);
+  --border-dark: rgba(248, 250, 252, 0.12);
+  --accent-light: #059669;
+  --accent-dark: #10b981;
+  --accent-soft-light: rgba(5, 150, 105, 0.12);
+  --accent-soft-dark: rgba(16, 185, 129, 0.18);
+  --scrollbar-track-light: #f1f5f9;
+  --scrollbar-track-dark: #0f172a;
+  --scrollbar-thumb-light: #94a3b8;
+  --scrollbar-thumb-dark: #475569;
+
+  --surface: var(--surface-light);
+  --surface-elevated: var(--surface-elevated-light);
+  --surface-subtle: var(--surface-subtle-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --border: var(--border-light);
+  --accent: var(--accent-light);
+  --accent-soft: var(--accent-soft-light);
+  --scrollbar-track: var(--scrollbar-track-light);
+  --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: var(--surface-dark);
+    --surface-elevated: var(--surface-elevated-dark);
+    --surface-subtle: var(--surface-subtle-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --border: var(--border-dark);
+    --accent: var(--accent-dark);
+    --accent-soft: var(--accent-soft-dark);
+    --scrollbar-track: var(--scrollbar-track-dark);
+    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
+    --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
+    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --surface: var(--surface-dark);
+  --surface-elevated: var(--surface-elevated-dark);
+  --surface-subtle: var(--surface-subtle-dark);
+  --text-primary: var(--text-primary-dark);
+  --text-secondary: var(--text-secondary-dark);
+  --border: var(--border-dark);
+  --accent: var(--accent-dark);
+  --accent-soft: var(--accent-soft-dark);
+  --scrollbar-track: var(--scrollbar-track-dark);
+  --scrollbar-thumb: var(--scrollbar-thumb-dark);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --surface: var(--surface-light);
+  --surface-elevated: var(--surface-elevated-light);
+  --surface-subtle: var(--surface-subtle-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --border: var(--border-light);
+  --accent: var(--accent-light);
+  --accent-soft: var(--accent-soft-light);
+  --scrollbar-track: var(--scrollbar-track-light);
+  --scrollbar-thumb: var(--scrollbar-thumb-light);
+}
+
+html {
+  accent-color: var(--accent);
+  background-color: var(--surface);
+  color: var(--text-primary);
+}
+
+body {
+  background-color: var(--surface);
+  color: var(--text-primary);
+  margin: 0;
+  height: 100dvh;
+  width: 100vw;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-surface {
+  background-color: var(--surface);
+  color: var(--text-primary);
+}
+
+.app-glass {
+  background-color: var(--surface-elevated);
+  color: var(--text-primary);
+  border-color: var(--border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.app-subtle {
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+}
+
+.app-text-muted {
+  color: var(--text-secondary);
+}
+
+.app-border {
+  border-color: var(--border);
+}
+
+.app-accent-text {
+  color: var(--accent);
+}
+
+.app-accent-bg {
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.app-accent-soft {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Accessible Tabs indicator via border pseudo-element (never color alone) */
+[role="tab"] {
+  position: relative;
+}
+
+[role="tab"][aria-selected="true"] {
+  color: var(--accent);
+}
+
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 12% 0;
+  border-block-end: 3px solid var(--accent);
+  border-radius: 3px 3px 0 0;
+}
+
+/* Scrollbar styling (no transition on scrollbar-color) */
+.custom-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .custom-scroll {
+    scrollbar-width: auto;
+  }
+  .custom-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .custom-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  .custom-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Leaflet map refinements */
+.leaflet-container {
+  font-family: inherit;
+  background-color: var(--surface-subtle);
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background-color: var(--surface-elevated) !important;
+  color: var(--text-secondary) !important;
+  backdrop-filter: blur(8px);
+  border-radius: 6px 0 0 0;
+  padding: 2px 6px !important;
+}
+
+.leaflet-control-attribution a {
+  color: var(--accent) !important;
+}
+
+.leaflet-control-zoom {
+  display: none !important;
+}
+
+.leaflet-popup-content-wrapper {
+  background-color: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.18);
+}
+
+.leaflet-popup-tip {
+  background-color: var(--surface);
+}
+
+.bus-marker-pulse {
+  animation: busPulse 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+}
+
+@keyframes busPulse {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.stop-tooltip {
+  background-color: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.stop-tooltip::before {
+  border-top-color: var(--surface) !important;
+}
