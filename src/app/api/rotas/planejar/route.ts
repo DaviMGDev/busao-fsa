@@ -108,6 +108,19 @@ const BUS_DRIVE_CACHE_TTL_MS = 60 * 60 * 1000;
 const busDriveCache = new Map<string, { points: [number, number][]; expiresAt: number }>();
 const busDriveInFlight = new Map<string, Promise<[number, number][] | null>>();
 
+function subsamplePoints(
+  points: [number, number][],
+  maxCount: number
+): [number, number][] {
+  if (points.length <= maxCount) return points;
+  const out: [number, number][] = [];
+  for (let i = 0; i < maxCount; i++) {
+    const idx = Math.round((i / (maxCount - 1)) * (points.length - 1));
+    out.push(points[idx]);
+  }
+  return out;
+}
+
 async function fetchOsrmDrivingForStops(
   stopPoints: [number, number][]
 ): Promise<[number, number][] | null> {
@@ -181,7 +194,7 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
     Promise.allSettled(
       rawBusIndices.map((idx) => {
         const leg = route.legs[idx] as RouteLegBus;
-        return fetchOsrmDrivingForStops(leg.points.slice(0, 20));
+        return fetchOsrmDrivingForStops(subsamplePoints(leg.points, 20));
       })
     ),
     firstBus

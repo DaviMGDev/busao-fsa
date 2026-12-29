@@ -135,7 +135,9 @@ export function projectPointOnPolyline(
 
 /**
  * Slice the forward sub-polyline between boarding and alighting stops.
- * Returns null if either stop is >450m from the polyline or order is invalid.
+ * Returns null if either stop is >60m from the polyline or order is invalid
+ * (so the server can route the leg along real streets via OSRM instead of
+ * drawing a diagonal shortcut across ramps or blocks).
  */
 export function slicePolylineBetweenStops(
   points: [number, number][],
@@ -145,10 +147,10 @@ export function slicePolylineBetweenStops(
   if (points.length < 2) return null;
 
   const pStart = projectPointOnPolyline(points, board, 0);
-  if (pStart.distMeters > 450) return null;
+  if (pStart.distMeters > 60) return null;
 
   const pEnd = projectPointOnPolyline(points, alight, pStart.segIdx);
-  if (pEnd.distMeters > 450) return null;
+  if (pEnd.distMeters > 60) return null;
 
   const forward =
     pEnd.segIdx > pStart.segIdx ||
@@ -156,7 +158,7 @@ export function slicePolylineBetweenStops(
   if (!forward) return null;
 
   const raw: [number, number][] = [];
-  if (pStart.distMeters > 15) {
+  if (pStart.distMeters > 10) {
     raw.push(board);
   }
   raw.push(pStart.point);
@@ -164,7 +166,7 @@ export function slicePolylineBetweenStops(
     raw.push(points[i]);
   }
   raw.push(pEnd.point);
-  if (pEnd.distMeters > 15) {
+  if (pEnd.distMeters > 10) {
     raw.push(alight);
   }
 

@@ -47,18 +47,19 @@ describe('slicePolylineBetweenStops', () => {
     ).toBe(true);
   });
 
-  it('returns null when stops are far from the polyline (>450m)', () => {
+  it('returns null when stops are far from the polyline (>60m)', () => {
+    // ~150m off-ramp offset must return null instead of drawing a diagonal shortcut
     const sliced = slicePolylineBetweenStops(
       lShaped,
-      [-12.28, -38.97],
+      [-12.2614, -38.965],
       [-12.245, -38.95]
     );
     expect(sliced).toBeNull();
   });
 
-  it('connects seamlessly to board/alight stops when offset >15m from polyline', () => {
-    const board: [number, number] = [-12.2609, -38.965]; // ~100m south
-    const alight: [number, number] = [-12.245, -38.9491]; // ~100m east
+  it('connects seamlessly to board/alight stops within curb offset (10–60m)', () => {
+    const board: [number, number] = [-12.2603, -38.965]; // ~33m south
+    const alight: [number, number] = [-12.245, -38.9497]; // ~33m east
     const sliced = slicePolylineBetweenStops(lShaped, board, alight);
     expect(sliced).not.toBeNull();
     expect(sliced![0]).toEqual(board);
