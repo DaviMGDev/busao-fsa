@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { haversineMeters } from '../fsa-places';
+import { decodePolyline, polylineLengthMeters } from '../polyline';
 import { planTransitRoutes } from '../route-planner';
 import { FSA_TRANSIT_GRAPH } from '../transit-graph';
 import type { TransitGraph } from '../types';
@@ -33,7 +35,11 @@ const mockGraph: TransitGraph = {
   ],
 };
 
-describe('route-planner', () => {
+function isInsideFsaBounds([lat, lon]: [number, number]): boolean {
+  return lat >= -13.0 && lat <= -11.5 && lon >= -39.5 && lon <= -38.5;
+}
+
+describe('route-planner core logic', () => {
   it('finds direct routes when origin precedes destination on same direction', () => {
     const routes = planTransitRoutes(
       mockGraph,
@@ -76,10 +82,12 @@ describe('route-planner', () => {
     );
     expect(routes).toEqual([]);
   });
+});
 
-  it('has real Feira de Santana graph with UEFS -> Terminal Central route and accurate Line 003 stops', () => {
-    expect(FSA_TRANSIT_GRAPH.lineCount).toBeGreaterThan(100);
-    expect(FSA_TRANSIT_GRAPH.stopCount).toBeGreaterThan(1000);
+describe('FSA transit graph integrity', () => {
+  it('contains verified Feira de Santana lines, stops, and >=60% encoded street polylines', () => {
+    expect(FSA_TRANSIT_GRAPH.lineCount).toBeGreaterThanOrEqual(130);
+    expect(FSA_TRANSIT_GRAPH.stopCount).toBeGreaterThanOrEqual(2000);
 
     const line003 = FSA_TRANSIT_GRAPH.lines.find((l) => l.cod === 8);
     expect(line003).toBeDefined();
@@ -87,12 +95,114 @@ describe('route-planner', () => {
     expect(firstStopName.toUpperCase()).not.toContain('JAÍBA');
     expect(firstStopName.toUpperCase()).not.toContain('JAIBA');
 
-    const routes = planTransitRoutes(
-      FSA_TRANSIT_GRAPH,
-      { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
-      { lat: -12.2598, lon: -38.9615, label: 'Terminal Central' }
-    );
-    expect(routes.length).toBeGreaterThan(0);
-    expect(routes[0].transfers).toBe(0);
+    let totalDirs = 0;
+    let validPolyDirs = 0;
+    for (const line of FSA_TRANSIT_GRAPH.lines) {
+      for (const dir of line.dirs) {
+        totalDirs++;
+        if (dir.poly) {
+          const decoded = decodePolyline(dir.poly);
+          expect(decoded.length).toBeGreaterThanOrEqual(2);
+          for (const pt of decoded) {
+            expect(isInsideFsaBounds(pt)).toBe(true);
+          }
+          validPolyDirs++;
+        }
+      }
+    }
+    expect(validPolyDirs / totalDirs).toBeGreaterThanOrEqual(0.6);
   });
+});
+
+describe('real corridor geometric invariants', () => {
+  const corridors = [
+    {
+      name: 'Tomba -> UEFS',
+      origin: { lat: -12.2836, lon: -38.9571, label: 'Tomba' },
+      dest: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+    },
+    {
+      name: 'Feiraguay -> UEFS',
+      origin: { lat: -12.2591, lon: -38.9686, label: 'Feiraguay' },
+      dest: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+    },
+    {
+      name: 'Terminal Central -> Boulevard',
+      origin: { lat: -12.2598, lon: -38.9615, label: 'Terminal Central' },
+      dest: { lat: -12.2528, lon: -38.9384, label: 'Boulevard' },
+    },
+    {
+      name: 'Parque Ipê (BR-116 123A) -> UEFS',
+      origin: { lat: -12.226, lon: -38.96, label: 'Parque Ipê' },
+      dest: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+    },
+  ];
+
+  for (const corridor of corridors) {
+    it(`produces geometrically valid routes for ${corridor.name}`, () => {
+      const routes = planTransitRoutes(FSA_TRANSIT_GRAPH, corridor.origin, corridor.dest, {
+        maxResults: 6,
+      });
+      expect(routes.length).toBeGreaterThan(0);
+
+      for (const route of routes) {
+        expect(route.totalMinutes).toBeGreaterThan(0);
+        const busLegs = route.legs.filter((l) => l.type === 'bus');
+        expect(busLegs.length).toBeGreaterThanOrEqual(1);
+
+        for (const leg of route.legs) {
+          expect(leg.points.length).toBeGreaterThanOrEqual(2);
+          for (const pt of leg.points) {
+            expect(Number.isFinite(pt[0])).toBe(true);
+            expect(Number.isFinite(pt[1])).toBe(true);
+            expect(isInsideFsaBounds(pt)).toBe(true);
+          }
+
+          if (leg.type === 'walk') {
+            expect(leg.durationMinutes).toBeGreaterThanOrEqual(1);
+            expect(leg.distanceMeters).toBeGreaterThanOrEqual(0);
+          } else {
+            // Bus leg endpoints must connect tightly to board/alight stops (no detached gap)
+            const startGap = haversineMeters(
+              leg.points[0][0],
+              leg.points[0][1],
+              leg.boardStop.lat,
+              leg.boardStop.lon
+            );
+            const endGap = haversineMeters(
+              leg.points[leg.points.length - 1][0],
+              leg.points[leg.points.length - 1][1],
+              leg.alightStop.lat,
+              leg.alightStop.lon
+            );
+            expect(startGap).toBeLessThanOrEqual(15);
+            expect(endGap).toBeLessThanOrEqual(15);
+
+            // When a sliced SIU polyline is used (more vertices than stops),
+            // verify there are no gigantic jump segments (>900m) indicating bad slicing.
+            if (leg.points.length > leg.stopCount + 1) {
+              for (let i = 1; i < leg.points.length; i++) {
+                const segLen = haversineMeters(
+                  leg.points[i - 1][0],
+                  leg.points[i - 1][1],
+                  leg.points[i][0],
+                  leg.points[i][1]
+                );
+                expect(segLen).toBeLessThanOrEqual(900);
+              }
+              const straightDist = haversineMeters(
+                leg.boardStop.lat,
+                leg.boardStop.lon,
+                leg.alightStop.lat,
+                leg.alightStop.lon
+              );
+              if (straightDist > 400) {
+                expect(polylineLengthMeters(leg.points) / straightDist).toBeLessThanOrEqual(2.8);
+              }
+            }
+          }
+        }
+      }
+    });
+  }
 });

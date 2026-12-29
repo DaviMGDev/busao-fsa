@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
+import { fetchOsrmDrivingForStops, fetchOsrmWalk } from '@/lib/osrm';
 import { FSA_TRANSIT_GRAPH } from '@/lib/transit-graph';
 import { planTransitRoutes } from '@/lib/route-planner';
 import { getParadaDetalhes, normSigla } from '@/lib/siumobile';
@@ -15,165 +16,13 @@ function emitMetric(name: string, value: number, tags?: Record<string, string>) 
   }
 }
 
-interface WalkResult {
-  points: [number, number][];
-  distanceMeters: number;
-  durationMinutes: number;
-}
-
-const WALK_CACHE_TTL_MS = 15 * 60 * 1000;
-const walkCache = new Map<string, { value: WalkResult; expiresAt: number }>();
-const walkInFlight = new Map<string, Promise<WalkResult | null>>();
-
-function walkCacheKey(from: [number, number], to: [number, number]): string {
-  return `${from[0].toFixed(4)},${from[1].toFixed(4)}->${to[0].toFixed(4)},${to[1].toFixed(4)}`;
-}
-
-async function fetchOsrmSingle(
-  url: string,
-  timeoutMs: number
-): Promise<WalkResult | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      code?: string;
-      routes?: Array<{
-        distance?: number;
-        geometry?: { coordinates?: [number, number][] };
-      }>;
-    };
-    const r = data.routes?.[0];
-    const coords = r?.geometry?.coordinates;
-    if (data.code !== 'Ok' || !r || !coords || coords.length < 2) return null;
-    const distMeters = Math.round(r.distance ?? 0);
-    return {
-      points: coords.map(([lon, lat]) => [lat, lon]),
-      distanceMeters: distMeters,
-      durationMinutes: Math.max(1, Math.round(distMeters / 75)), // ~4.5 km/h
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchOsrmWalk(
-  from: [number, number],
-  to: [number, number]
-): Promise<WalkResult | null> {
-  const key = walkCacheKey(from, to);
-  const now = Date.now();
-  const cached = walkCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    return cached.value;
-  }
-
-  const inflight = walkInFlight.get(key);
-  if (inflight) return inflight;
-
-  const coords = `${from[1]},${from[0]};${to[1]},${to[0]}`;
-  const promise = (async () => {
-    // Primary: FOSSGIS dedicated pedestrian profile (respects sidewalks, ignores car one-ways)
-    const primary = await fetchOsrmSingle(
-      `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${coords}?overview=full&geometries=geojson`,
-      4500
-    );
-    const result =
-      primary ??
-      (await fetchOsrmSingle(
-        `https://router.project-osrm.org/route/v1/foot/${coords}?overview=full&geometries=geojson`,
-        3000
-      ));
-    if (result) {
-      walkCache.set(key, { value: result, expiresAt: Date.now() + WALK_CACHE_TTL_MS });
-      if (walkCache.size > 400) {
-        const oldest = walkCache.keys().next().value;
-        if (oldest) walkCache.delete(oldest);
-      }
-    }
-    return result;
-  })().finally(() => {
-    walkInFlight.delete(key);
-  });
-
-  walkInFlight.set(key, promise);
-  return promise;
-}
-
-const BUS_DRIVE_CACHE_TTL_MS = 60 * 60 * 1000;
-const busDriveCache = new Map<string, { points: [number, number][]; expiresAt: number }>();
-const busDriveInFlight = new Map<string, Promise<[number, number][] | null>>();
-
-function subsamplePoints(
-  points: [number, number][],
-  maxCount: number
-): [number, number][] {
-  if (points.length <= maxCount) return points;
-  const out: [number, number][] = [];
-  for (let i = 0; i < maxCount; i++) {
-    const idx = Math.round((i / (maxCount - 1)) * (points.length - 1));
-    out.push(points[idx]);
-  }
-  return out;
-}
-
-async function fetchOsrmDrivingForStops(
-  stopPoints: [number, number][]
-): Promise<[number, number][] | null> {
-  if (stopPoints.length < 2) return null;
-  const key = stopPoints.map(([lat, lon]) => `${lat.toFixed(4)},${lon.toFixed(4)}`).join('|');
-  const cached = busDriveCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.points;
-  const inflight = busDriveInFlight.get(key);
-  if (inflight) return inflight;
-
-  const coordStr = stopPoints.map(([lat, lon]) => `${lon.toFixed(5)},${lat.toFixed(5)}`).join(';');
-  const promise = (async () => {
-    const urls = [
-      `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`,
-      `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coordStr}?overview=full&geometries=geojson`,
-    ];
-    for (const url of urls) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      try {
-        const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
-        if (!res.ok) continue;
-        const data = (await res.json()) as {
-          code?: string;
-          routes?: Array<{ geometry?: { coordinates?: [number, number][] } }>;
-        };
-        const coords = data.routes?.[0]?.geometry?.coordinates;
-        if (data.code === 'Ok' && Array.isArray(coords) && coords.length >= 2) {
-          const pts = coords.map(([lon, lat]) => [lat, lon] as [number, number]);
-          busDriveCache.set(key, { points: pts, expiresAt: Date.now() + BUS_DRIVE_CACHE_TTL_MS });
-          return pts;
-        }
-      } catch {
-        // try next endpoint
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return null;
-  })().finally(() => {
-    busDriveInFlight.delete(key);
-  });
-
-  busDriveInFlight.set(key, promise);
-  return promise;
-}
-
 async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
   const walkIndices = route.legs
     .map((l, idx) => (l.type === 'walk' ? idx : -1))
     .filter((i) => i >= 0);
 
-  // Only call OSRM driving fallback for bus legs that still have raw stop chords (no pre-indexed SIU poly)
+  // Only call OSRM driving fallback for bus legs that still have raw stop chords
+  // (no pre-indexed SIU poly, or >60m off-ramp stop rejected by slicePolylineBetweenStops)
   const rawBusIndices = route.legs
     .map((l, idx) => {
       if (l.type !== 'bus') return -1;
@@ -194,7 +43,7 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
     Promise.allSettled(
       rawBusIndices.map((idx) => {
         const leg = route.legs[idx] as RouteLegBus;
-        return fetchOsrmDrivingForStops(subsamplePoints(leg.points, 20));
+        return fetchOsrmDrivingForStops(leg.points);
       })
     ),
     firstBus
