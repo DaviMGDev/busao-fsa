@@ -110,7 +110,7 @@ describe('FSA transit graph integrity', () => {
         }
       }
     }
-    expect(validPolyDirs / totalDirs).toBeGreaterThanOrEqual(0.6);
+    expect(validPolyDirs / totalDirs).toBe(1);
   });
 });
 

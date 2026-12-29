@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
-import { fetchOsrmDrivingForStops, fetchOsrmWalk } from '@/lib/osrm';
+import { fetchOsrmWalk } from '@/lib/osrm';
 import { FSA_TRANSIT_GRAPH } from '@/lib/transit-graph';
 import { planTransitRoutes } from '@/lib/route-planner';
 import { getParadaDetalhes, normSigla } from '@/lib/siumobile';
@@ -21,29 +21,13 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
     .map((l, idx) => (l.type === 'walk' ? idx : -1))
     .filter((i) => i >= 0);
 
-  // Only call OSRM driving fallback for bus legs that still have raw stop chords
-  // (no pre-indexed SIU poly, or >60m off-ramp stop rejected by slicePolylineBetweenStops)
-  const rawBusIndices = route.legs
-    .map((l, idx) => {
-      if (l.type !== 'bus') return -1;
-      const isRawChords = l.points.length <= l.stopCount + 1 && l.points.length >= 2;
-      return isRawChords ? idx : -1;
-    })
-    .filter((i) => i >= 0);
-
   const firstBus = route.legs.find((l): l is RouteLegBus => l.type === 'bus');
 
-  const [walkResults, busDriveResults, liveResult] = await Promise.all([
+  const [walkResults, liveResult] = await Promise.all([
     Promise.allSettled(
       walkIndices.map((idx) => {
         const leg = route.legs[idx] as RouteLegWalk;
         return fetchOsrmWalk(leg.points[0], leg.points[leg.points.length - 1]);
-      })
-    ),
-    Promise.allSettled(
-      rawBusIndices.map((idx) => {
-        const leg = route.legs[idx] as RouteLegBus;
-        return fetchOsrmDrivingForStops(leg.points);
       })
     ),
     firstBus
@@ -53,14 +37,6 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
 
   const legs = route.legs.map((leg) => ({ ...leg }));
   let totalWalkMeters = 0;
-
-  rawBusIndices.forEach((legIdx, i) => {
-    const leg = legs[legIdx] as RouteLegBus;
-    const res = busDriveResults[i];
-    if (res.status === 'fulfilled' && res.value && res.value.length >= 2) {
-      legs[legIdx] = { ...leg, points: res.value };
-    }
-  });
 
   walkIndices.forEach((legIdx, i) => {
     const leg = legs[legIdx] as RouteLegWalk;

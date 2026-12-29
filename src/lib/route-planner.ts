@@ -584,5 +584,54 @@ export function planTransitRoutes(
     }
   }
 
-  return combined;
+/**
+ * GTFS-style road projection: keep bus geometry strictly on the OSM road,
+ * move rendered stop pins to the exact road-projected endpoints, and anchor
+ * adjacent walk legs to those exact points so there is zero gap and zero
+ * off-road bus line pulling.
+ */
+function snapStopCoordsToBusEndpoints(route: PlannedRoute): PlannedRoute {
+  const legs = route.legs.map((leg) => ({ ...leg }));
+  for (let i = 0; i < legs.length; i++) {
+    const leg = legs[i];
+    if (leg.type !== 'bus' || leg.points.length < 2) continue;
+    const boardPt = leg.points[0];
+    const alightPt = leg.points[leg.points.length - 1];
+    legs[i] = {
+      ...leg,
+      boardStop: { ...leg.boardStop, lat: boardPt[0], lon: boardPt[1] },
+      alightStop: { ...leg.alightStop, lat: alightPt[0], lon: alightPt[1] },
+    };
+
+    const prev = legs[i - 1];
+    if (prev && prev.type === 'walk' && prev.points.length >= 2) {
+      const pts = [...prev.points];
+      pts[pts.length - 1] = boardPt;
+      legs[i - 1] = { ...prev, points: pts };
+    }
+
+    const next = legs[i + 1];
+    if (next && next.type === 'walk' && next.points.length >= 2) {
+      const pts = [...next.points];
+      pts[0] = alightPt;
+      legs[i + 1] = { ...next, points: pts };
+    }
+  }
+
+  let transferPoint = route.transferPoint;
+  if (transferPoint) {
+    const firstBus = legs.find((l): l is RouteLegBus => l.type === 'bus');
+    if (firstBus) {
+      transferPoint = {
+        ...transferPoint,
+        lat: firstBus.alightStop.lat,
+        lon: firstBus.alightStop.lon,
+      };
+    }
+  }
+
+  return { ...route, legs, transferPoint };
+}
+
+  return combined.map(snapStopCoordsToBusEndpoints);
 }

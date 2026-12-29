@@ -47,22 +47,25 @@ describe('slicePolylineBetweenStops', () => {
     ).toBe(true);
   });
 
-  it('returns null when stops are far from the polyline (>60m)', () => {
-    // ~150m off-ramp offset must return null instead of drawing a diagonal shortcut
+  it('returns null when stops are far from the polyline (>250m)', () => {
     const sliced = slicePolylineBetweenStops(
       lShaped,
-      [-12.2614, -38.965],
+      [-12.263, -38.965], // ~330m south
       [-12.245, -38.95]
     );
     expect(sliced).toBeNull();
   });
 
-  it('connects seamlessly to board/alight stops within curb offset (10–60m)', () => {
-    const board: [number, number] = [-12.2603, -38.965]; // ~33m south
-    const alight: [number, number] = [-12.245, -38.9497]; // ~33m east
+  it('stays strictly on the road polyline (never pulls bus line off-road)', () => {
+    const board: [number, number] = [-12.2606, -38.965]; // ~66m south of road
+    const alight: [number, number] = [-12.245, -38.9494]; // ~66m east of road
     const sliced = slicePolylineBetweenStops(lShaped, board, alight);
     expect(sliced).not.toBeNull();
-    expect(sliced![0]).toEqual(board);
-    expect(sliced![sliced!.length - 1]).toEqual(alight);
+    // Start point must lie ON segment y=-12.26 (projected), not at raw off-road board coord
+    expect(Math.abs(sliced![0][0] + 12.26)).toBeLessThan(1e-5);
+    expect(Math.abs(sliced![0][1] + 38.965)).toBeLessThan(1e-4);
+    // End point must lie ON segment x=-38.95 (projected), not at raw off-road alight coord
+    expect(Math.abs(sliced![sliced!.length - 1][1] + 38.95)).toBeLessThan(1e-5);
+    expect(Math.abs(sliced![sliced!.length - 1][0] + 12.245)).toBeLessThan(1e-4);
   });
 });

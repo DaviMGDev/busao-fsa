@@ -135,9 +135,9 @@ export function projectPointOnPolyline(
 
 /**
  * Slice the forward sub-polyline between boarding and alighting stops.
- * Returns null if either stop is >60m from the polyline or order is invalid
- * (so the server can route the leg along real streets via OSRM instead of
- * drawing a diagonal shortcut across ramps or blocks).
+ * Stays strictly ON the matched road polyline (GTFS shape_dist_traveled style):
+ * never pulls the bus line off the asphalt toward an offset stop pin.
+ * Returns null if either stop is >250m from the polyline or order is invalid.
  */
 export function slicePolylineBetweenStops(
   points: [number, number][],
@@ -147,28 +147,21 @@ export function slicePolylineBetweenStops(
   if (points.length < 2) return null;
 
   const pStart = projectPointOnPolyline(points, board, 0);
-  if (pStart.distMeters > 60) return null;
+  if (pStart.distMeters > 250) return null;
 
   const pEnd = projectPointOnPolyline(points, alight, pStart.segIdx);
-  if (pEnd.distMeters > 60) return null;
+  if (pEnd.distMeters > 250) return null;
 
   const forward =
     pEnd.segIdx > pStart.segIdx ||
     (pEnd.segIdx === pStart.segIdx && pEnd.t >= pStart.t);
   if (!forward) return null;
 
-  const raw: [number, number][] = [];
-  if (pStart.distMeters > 10) {
-    raw.push(board);
-  }
-  raw.push(pStart.point);
+  const raw: [number, number][] = [pStart.point];
   for (let i = pStart.segIdx + 1; i <= pEnd.segIdx; i++) {
     raw.push(points[i]);
   }
   raw.push(pEnd.point);
-  if (pEnd.distMeters > 10) {
-    raw.push(alight);
-  }
 
   // Deduplicate identical consecutive vertices
   const result: [number, number][] = [raw[0]];
