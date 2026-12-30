@@ -161,6 +161,8 @@ export interface RouteLegBus {
   estimatedMinutes: number;
   liveWaitMinutes?: number | null;
   livePrevText?: string | null;
+  nextDepartureTime?: string | null;
+  departureSource?: 'live' | 'schedule' | null;
   points: [number, number][]; // [lat, lon]
 }
 
@@ -171,6 +173,8 @@ export interface PlannedRoute {
   transfers: number;
   totalMinutes: number;
   totalWalkMeters: number;
+  estimatedDepartureTime?: string;
+  estimatedArrivalTime?: string;
   transferLabel?: string;
   transferPoint?: { lat: number; lon: number; nome: string };
   legs: RouteLeg[];

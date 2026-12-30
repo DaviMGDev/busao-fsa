@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
+import {
+  findNextScheduleDeparture,
+  formatMinutesHHMM,
+  getCurrentBahiaMinutes,
+  parseHHMM,
+} from '@/lib/format-transit';
 import { fetchOsrmWalk } from '@/lib/osrm';
 import { FSA_TRANSIT_GRAPH } from '@/lib/transit-graph';
 import { planTransitRoutes } from '@/lib/route-planner';
-import { getParadaDetalhes, normSigla } from '@/lib/siumobile';
+import { getLinhaHorarios, getParadaDetalhes, normSigla } from '@/lib/siumobile';
 import type { PlannedRoute, RouteLegBus, RouteLegWalk, RoutePlanResponse } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -16,12 +22,17 @@ function emitMetric(name: string, value: number, tags?: Record<string, string>) 
   }
 }
 
-async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
+async function enrichRoute(
+  route: PlannedRoute,
+  baseStartMin: number,
+  isScheduledMode: boolean
+): Promise<PlannedRoute> {
   const walkIndices = route.legs
     .map((l, idx) => (l.type === 'walk' ? idx : -1))
     .filter((i) => i >= 0);
 
-  const firstBus = route.legs.find((l): l is RouteLegBus => l.type === 'bus');
+  const firstBusIdx = route.legs.findIndex((l) => l.type === 'bus');
+  const firstBus = firstBusIdx >= 0 ? (route.legs[firstBusIdx] as RouteLegBus) : undefined;
 
   const [walkResults, liveResult] = await Promise.all([
     Promise.allSettled(
@@ -30,7 +41,7 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
         return fetchOsrmWalk(leg.points[0], leg.points[leg.points.length - 1]);
       })
     ),
-    firstBus
+    !isScheduledMode && firstBus
       ? getParadaDetalhes(firstBus.boardStop.cod, false).catch(() => null)
       : Promise.resolve(null),
   ]);
@@ -54,24 +65,55 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
     }
   });
 
-  let waitMinutes = 6;
-  if (firstBus && liveResult) {
+  const initialWalkMin = legs[0]?.type === 'walk' ? legs[0].durationMinutes : 0;
+  let waitMinutes = firstBus ? 6 : 0;
+  let matchedLive = false;
+
+  if (!isScheduledMode && firstBus && firstBusIdx >= 0 && liveResult) {
     const targetSgl = normSigla(firstBus.sgl);
     const matches = liveResult.previsoes.filter(
       (p) => normSigla(p.sgLin) === targetSgl
     );
     if (matches.length > 0) {
       const first = matches[0];
-      const busIdx = legs.findIndex((l) => l.type === 'bus');
-      if (busIdx >= 0) {
-        legs[busIdx] = {
-          ...(legs[busIdx] as RouteLegBus),
-          liveWaitMinutes: first.minutes,
-          livePrevText: first.prev,
-        };
-      }
+      const nextDepartureTime =
+        first.departureTime ??
+        (first.minutes !== null
+          ? formatMinutesHHMM(baseStartMin + first.minutes)
+          : null);
+      legs[firstBusIdx] = {
+        ...(legs[firstBusIdx] as RouteLegBus),
+        liveWaitMinutes: first.minutes,
+        livePrevText: first.prev,
+        nextDepartureTime,
+        departureSource: 'live',
+      };
       if (first.minutes !== null) {
         waitMinutes = first.minutes;
+      }
+      matchedLive = true;
+    }
+  }
+
+  // Fallback to cached timetable (24h) when scheduled mode or no live GPS prediction exists
+  if (firstBus && firstBusIdx >= 0 && !matchedLive) {
+    const timetable = await getLinhaHorarios(firstBus.codLinha).catch(() => null);
+    if (timetable && timetable.qros.length > 0) {
+      const arrivalAtStop = baseStartMin + initialWalkMin;
+      const nextDep = findNextScheduleDeparture(timetable.qros, arrivalAtStop);
+      if (nextDep) {
+        const depMin = parseHHMM(nextDep);
+        if (depMin !== null) {
+          let diff = depMin - arrivalAtStop;
+          if (diff < 0) diff += 1440;
+          // Clamp overnight gaps so total trip duration remains readable
+          waitMinutes = Math.max(2, Math.min(45, diff));
+        }
+        legs[firstBusIdx] = {
+          ...(legs[firstBusIdx] as RouteLegBus),
+          nextDepartureTime: nextDep,
+          departureSource: 'schedule',
+        };
       }
     }
   }
@@ -90,6 +132,8 @@ async function enrichRoute(route: PlannedRoute): Promise<PlannedRoute> {
     legs,
     totalWalkMeters: Math.round(totalWalkMeters),
     totalMinutes,
+    estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
+    estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
   };
 }
 
@@ -101,6 +145,10 @@ export async function GET(req: NextRequest) {
   const dLon = Number(searchParams.get('dLon'));
   const oLabel = searchParams.get('oLabel') ?? 'Origem';
   const dLabel = searchParams.get('dLabel') ?? 'Destino';
+  const departAtParam = searchParams.get('departAt');
+  const customDepartMin = departAtParam ? parseHHMM(departAtParam) : null;
+  const isScheduledMode = customDepartMin !== null;
+  const baseStartMin = customDepartMin ?? getCurrentBahiaMinutes();
 
   if (
     !Number.isFinite(oLat) ||
@@ -124,9 +172,16 @@ export async function GET(req: NextRequest) {
     );
 
     const enrichedTop = await Promise.all(
-      rawRoutes.slice(0, 6).map((r) => enrichRoute(r))
+      rawRoutes.slice(0, 6).map((r) => enrichRoute(r, baseStartMin, isScheduledMode))
     );
     const allRoutes = enrichedTop.sort((a, b) => {
+      const aWalk = a.id === 'walk-only';
+      const bWalk = b.id === 'walk-only';
+      if (aWalk !== bWalk) {
+        if (aWalk && a.totalMinutes <= b.totalMinutes + 2) return -1;
+        if (bWalk && b.totalMinutes <= a.totalMinutes + 2) return 1;
+        return a.totalMinutes - b.totalMinutes;
+      }
       if (a.transfers !== b.transfers) return a.transfers - b.transfers;
       return a.totalMinutes - b.totalMinutes;
     });

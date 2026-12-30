@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { haversineMeters } from '../fsa-places';
+import { FSA_LANDMARKS, haversineMeters } from '../fsa-places';
 import { decodePolyline, polylineLengthMeters } from '../polyline';
 import { planTransitRoutes } from '../route-planner';
 import { FSA_TRANSIT_GRAPH } from '../transit-graph';
@@ -71,7 +71,7 @@ describe('route-planner core logic', () => {
       { lat: -12.22, lon: -38.95, label: 'E' },
       { lat: -12.22, lon: -38.96, label: 'D' }
     );
-    expect(routes.length).toBe(0);
+    expect(routes.filter((r) => r.legs.some((l) => l.type === 'bus')).length).toBe(0);
   });
 
   it('returns empty array for far-away coordinates', () => {
@@ -114,27 +114,52 @@ describe('FSA transit graph integrity', () => {
   });
 });
 
+function landmarkCoord(id: string) {
+  const lm = FSA_LANDMARKS.find((item) => item.id === id)!;
+  return { lat: lm.lat, lon: lm.lon, label: lm.label };
+}
+
+describe('walk-only route option', () => {
+  it('returns walk-only ranked #1 when destination is faster on foot than by bus', () => {
+    const routes = planTransitRoutes(
+      FSA_TRANSIT_GRAPH,
+      { lat: -12.2195, lon: -38.9605, label: 'Parque Ipê' },
+      landmarkCoord('terminal-norte'),
+      { maxResults: 6 }
+    );
+    expect(routes.length).toBeGreaterThan(0);
+    expect(routes[0].id).toBe('walk-only');
+    expect(routes[0].legs).toHaveLength(1);
+    expect(routes[0].legs[0].type).toBe('walk');
+    expect(routes[0].totalWalkMeters).toBeLessThanOrEqual(800);
+    const busRoutes = routes.filter((r) => r.id !== 'walk-only');
+    if (busRoutes.length > 0) {
+      expect(routes[0].totalMinutes).toBeLessThanOrEqual(busRoutes[0].totalMinutes);
+    }
+  });
+});
+
 describe('real corridor geometric invariants', () => {
   const corridors = [
     {
       name: 'Tomba -> UEFS',
-      origin: { lat: -12.2836, lon: -38.9571, label: 'Tomba' },
-      dest: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+      origin: landmarkCoord('tomba'),
+      dest: landmarkCoord('uefs'),
     },
     {
       name: 'Feiraguay -> UEFS',
-      origin: { lat: -12.2591, lon: -38.9686, label: 'Feiraguay' },
-      dest: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+      origin: landmarkCoord('feiraguay'),
+      dest: landmarkCoord('uefs'),
     },
     {
       name: 'Terminal Central -> Boulevard',
-      origin: { lat: -12.2598, lon: -38.9615, label: 'Terminal Central' },
-      dest: { lat: -12.2528, lon: -38.9384, label: 'Boulevard' },
+      origin: landmarkCoord('terminal-central'),
+      dest: landmarkCoord('boulevard'),
     },
     {
       name: 'Parque Ipê (BR-116 123A) -> UEFS',
       origin: { lat: -12.226, lon: -38.96, label: 'Parque Ipê' },
-      dest: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+      dest: landmarkCoord('uefs'),
     },
   ];
 

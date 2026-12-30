@@ -4,15 +4,16 @@ import {
   ArrowRight,
   ArrowUpDown,
   Bus,
+  Clock,
   Crosshair,
   Footprints,
   Loader2,
   MapPin,
   X,
 } from 'lucide-react';
-import { ROUTE_COLORS, formatDistance } from '@/lib/fsa-places';
+import { FSA_LANDMARKS, ROUTE_COLORS, formatDistance } from '@/lib/fsa-places';
 import { formatLivePrevBadge, formatTransitName } from '@/lib/format-transit';
-import type { GeocodedPlace, PlannedRoute } from '@/lib/types';
+import type { GeocodedPlace, PlannedRoute, RouteLegBus } from '@/lib/types';
 import { ErrorBanner, ListSkeleton } from '../ui/Feedback';
 import RoutePlate from '../ui/RoutePlate';
 
@@ -50,23 +51,31 @@ interface RoutesTabProps {
   onClearAll: () => void;
   onRetryRoute: () => void;
   onOpenLine: (codLinha: number | null, sgl: string) => void;
+  departAt: string;
+  onDepartAtChange: (val: string) => void;
+  onInspectStop?: (stop: { cod: number; nome: string; lat: number; lon: number }) => void;
+}
+
+function landmarkToPlace(id: string): SelectedPlace {
+  const lm = FSA_LANDMARKS.find((item) => item.id === id) ?? FSA_LANDMARKS[0];
+  return { lat: lm.lat, lon: lm.lon, label: lm.label };
 }
 
 const ROUTE_PRESETS: Array<{ label: string; o: SelectedPlace; d: SelectedPlace }> = [
   {
     label: 'Tomba → UEFS',
-    o: { lat: -12.2836, lon: -38.9571, label: 'Tomba' },
-    d: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+    o: landmarkToPlace('tomba'),
+    d: landmarkToPlace('uefs'),
   },
   {
     label: 'Term. Central → Boulevard',
-    o: { lat: -12.2598, lon: -38.9615, label: 'Terminal Central' },
-    d: { lat: -12.2528, lon: -38.9384, label: 'Boulevard' },
+    o: landmarkToPlace('terminal-central'),
+    d: landmarkToPlace('boulevard'),
   },
   {
     label: 'Feiraguay → UEFS',
-    o: { lat: -12.2591, lon: -38.9686, label: 'Feiraguay' },
-    d: { lat: -12.1997, lon: -38.9722, label: 'UEFS' },
+    o: landmarkToPlace('feiraguay'),
+    d: landmarkToPlace('uefs'),
   },
 ];
 
@@ -96,6 +105,9 @@ export default function RoutesTab({
   onClearAll,
   onRetryRoute,
   onOpenLine,
+  departAt,
+  onDepartAtChange,
+  onInspectStop,
 }: RoutesTabProps) {
   const handleInputKeyDown = (field: PlaceField, e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -312,6 +324,39 @@ export default function RoutesTab({
       </div>
       )}
 
+      {/* Departure Time Selector (Sair agora / Sair às HH:MM) */}
+      <div className="flex items-center gap-2">
+        <Clock className="h-4 w-4 shrink-0 app-text-muted" strokeWidth={1.5} aria-hidden="true" />
+        <button
+          type="button"
+          onClick={() => onDepartAtChange('')}
+          aria-pressed={!departAt}
+          className={`min-h-[32px] rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
+            !departAt
+              ? 'border-transparent app-accent-bg'
+              : 'app-border app-subtle app-text-secondary app-hover'
+          }`}
+        >
+          Sair agora
+        </button>
+        <label
+          className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
+            departAt
+              ? 'border-[var(--accent)] app-accent-soft'
+              : 'app-border app-subtle app-text-secondary app-hover'
+          }`}
+        >
+          <span>Sair às</span>
+          <input
+            type="time"
+            value={departAt}
+            onChange={(e) => onDepartAtChange(e.target.value)}
+            aria-label="Horário de saída"
+            className="font-signage w-[64px] bg-transparent text-xs outline-none"
+          />
+        </label>
+      </div>
+
       {/* Empty State Presets */}
       {!planningRoute && plannedRoutes.length === 0 && !routeError && (
         <div className="flex flex-col gap-2">
@@ -354,8 +399,31 @@ export default function RoutesTab({
             </button>
           </div>
 
-          {plannedRoutes.map((route) => {
+          {(() => {
+            const busDurations = plannedRoutes
+              .filter((r) => r.id !== 'walk-only' && r.legs.some((l) => l.type === 'bus'))
+              .map((r) => r.totalMinutes);
+            const fastestBusMin = busDurations.length > 0 ? Math.min(...busDurations) : null;
+
+            return plannedRoutes.map((route) => {
             const isSelected = route.id === selectedRouteId;
+            const firstBus = route.legs.find((l): l is RouteLegBus => l.type === 'bus');
+            const isWalkOnly = route.id === 'walk-only' || !firstBus;
+            const isFasterOnFoot =
+              isWalkOnly && fastestBusMin !== null && route.totalMinutes < fastestBusMin;
+            const walkSavingsMin = isFasterOnFoot ? fastestBusMin - route.totalMinutes : 0;
+            const busBadgeLabel = firstBus
+              ? firstBus.liveWaitMinutes !== null && firstBus.liveWaitMinutes !== undefined
+                ? firstBus.liveWaitMinutes === 0
+                  ? 'Passando agora'
+                  : `Passa em ${firstBus.liveWaitMinutes} min`
+                : firstBus.livePrevText
+                  ? formatLivePrevBadge(firstBus.livePrevText)
+                  : firstBus.nextDepartureTime
+                    ? `Próx. saída ${firstBus.nextDepartureTime}`
+                    : null
+              : null;
+            const isLiveBadge = Boolean(firstBus && firstBus.departureSource === 'live');
             return (
               <div
                 key={route.id}
@@ -371,18 +439,28 @@ export default function RoutesTab({
                   className="flex w-full flex-col gap-2 p-3 text-left cursor-pointer"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-signage text-lg font-semibold leading-none">
                         {route.totalMinutes} min
                       </span>
                       <span
                         className={`rounded-md px-2 py-0.5 text-xs font-medium ${
-                          route.transfers === 0
-                            ? 'app-badge-direct'
-                            : 'app-badge-transfer'
+                          isWalkOnly
+                            ? isFasterOnFoot
+                              ? 'app-badge-direct'
+                              : 'app-walk-pill'
+                            : route.transfers === 0
+                              ? 'app-badge-direct'
+                              : 'app-badge-transfer'
                         }`}
                       >
-                        {route.transfers === 0 ? 'Direta' : '1 baldeação'}
+                        {isWalkOnly
+                          ? isFasterOnFoot
+                            ? 'Mais rápido a pé'
+                            : 'A pé'
+                          : route.transfers === 0
+                            ? 'Direta'
+                            : '1 baldeação'}
                       </span>
                     </div>
                     <span className="font-signage flex items-center gap-1 text-xs app-text-muted">
@@ -390,6 +468,34 @@ export default function RoutesTab({
                       {formatDistance(route.totalWalkMeters)}
                     </span>
                   </div>
+
+                  {/* Estimated time range + immediate next bus departure or walk savings */}
+                  {(route.estimatedDepartureTime || busBadgeLabel || walkSavingsMin > 0) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {route.estimatedDepartureTime && route.estimatedArrivalTime ? (
+                        <span className="font-signage text-xs app-text-secondary">
+                          {route.estimatedDepartureTime} → {route.estimatedArrivalTime}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      {walkSavingsMin > 0 ? (
+                        <span className="font-signage rounded-md px-2 py-0.5 text-xs font-medium app-badge-direct">
+                          Economiza {walkSavingsMin} min vs ônibus
+                        </span>
+                      ) : (
+                        busBadgeLabel && (
+                          <span
+                            className={`font-signage rounded-md px-2 py-0.5 text-xs font-medium ${
+                              isLiveBadge ? 'app-badge-direct' : 'app-badge-warn'
+                            }`}
+                          >
+                            {busBadgeLabel}
+                          </span>
+                        )
+                      )}
+                    </div>
+                  )}
 
                   {/* Summary Legs Row */}
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -509,7 +615,18 @@ export default function RoutesTab({
                                         )}
                                       </div>
                                       <p className="mt-1 truncate text-xs app-text-muted">
-                                        Embarque: {formatTransitName(leg.boardStop.nome)}
+                                        Embarque:{' '}
+                                        {onInspectStop ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => onInspectStop(leg.boardStop)}
+                                            className="font-medium app-accent-text hover:underline cursor-pointer"
+                                          >
+                                            {formatTransitName(leg.boardStop.nome)}
+                                          </button>
+                                        ) : (
+                                          formatTransitName(leg.boardStop.nome)
+                                        )}
                                       </p>
                                       <p className="truncate text-xs app-text-muted">
                                         Desembarque: {formatTransitName(leg.alightStop.nome)}
@@ -527,7 +644,8 @@ export default function RoutesTab({
                 )}
               </div>
             );
-          })}
+          });
+          })()}
         </div>
       )}
     </div>

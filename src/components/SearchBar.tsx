@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { Accessibility, ArrowRight, Bus, MapPin, Search, X } from 'lucide-react';
 import type { FsaLandmark } from '@/lib/fsa-places';
 import { formatTransitName } from '@/lib/format-transit';
-import type { BusLine } from '@/lib/types';
+import type { BusLine, GeocodedPlace } from '@/lib/types';
 import ThemeToggle, { type ResolvedTheme } from './ThemeToggle';
 import RoutePlate from './ui/RoutePlate';
 
@@ -13,18 +13,20 @@ interface SearchBarProps {
   query: string;
   onQueryChange: (q: string) => void;
   matchedLandmarks: FsaLandmark[];
+  geocodedPlaces?: GeocodedPlace[];
   filteredLines: BusLine[];
   accessibleOnly: boolean;
   onToggleAccessible: () => void;
   onResetHome: () => void;
   onSelectLandmark: (lm: FsaLandmark) => void;
   onRouteToLandmark: (lm: FsaLandmark) => void;
+  onRouteToPlace?: (place: { label: string; lat: number; lon: number }) => void;
   onSelectLine: (line: BusLine) => void;
   onThemeChange: (theme: ResolvedTheme) => void;
 }
 
 type DropdownEntry =
-  | { kind: 'landmark'; item: FsaLandmark }
+  | { kind: 'place'; item: { id: string; label: string; subtitle: string; lat: number; lon: number; zoom?: number } }
   | { kind: 'line'; item: BusLine };
 
 export default function SearchBar({
@@ -32,31 +34,56 @@ export default function SearchBar({
   query,
   onQueryChange,
   matchedLandmarks,
+  geocodedPlaces = [],
   filteredLines,
   accessibleOnly,
   onToggleAccessible,
   onResetHome,
   onSelectLandmark,
   onRouteToLandmark,
+  onRouteToPlace,
   onSelectLine,
   onThemeChange,
 }: SearchBarProps) {
   const [focused, setFocused] = useState(false);
   const [activeIdx, setActiveIdx] = useState(-1);
 
+  const visiblePlaces = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: Array<{ id: string; label: string; subtitle: string; lat: number; lon: number; zoom?: number }> = [];
+    for (const lm of matchedLandmarks) {
+      const k = lm.label.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      combined.push({ id: lm.id, label: lm.label, subtitle: 'Ver paradas próximas', lat: lm.lat, lon: lm.lon, zoom: lm.zoom });
+    }
+    for (const gp of geocodedPlaces) {
+      const k = gp.label.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      combined.push({ id: gp.id, label: gp.label, subtitle: gp.subtitle || 'Feira de Santana, BA', lat: gp.lat, lon: gp.lon });
+    }
+    return combined.slice(0, 5);
+  }, [matchedLandmarks, geocodedPlaces]);
+
   const visibleLines = useMemo(() => filteredLines.slice(0, 8), [filteredLines]);
   const entries = useMemo<DropdownEntry[]>(() => {
     return [
-      ...matchedLandmarks.map((item) => ({ kind: 'landmark' as const, item })),
+      ...visiblePlaces.map((item) => ({ kind: 'place' as const, item })),
       ...visibleLines.map((item) => ({ kind: 'line' as const, item })),
     ];
-  }, [matchedLandmarks, visibleLines]);
+  }, [visiblePlaces, visibleLines]);
 
   const showDropdown = focused && query.trim().length > 0;
 
   const activateEntry = (entry: DropdownEntry) => {
-    if (entry.kind === 'landmark') onSelectLandmark(entry.item);
-    else onSelectLine(entry.item);
+    if (entry.kind === 'place') {
+      const lm = matchedLandmarks.find((x) => x.id === entry.item.id);
+      if (lm) onSelectLandmark(lm);
+      else onSelectLandmark({ id: entry.item.id, label: entry.item.label, lat: entry.item.lat, lon: entry.item.lon, zoom: 15.5 });
+    } else {
+      onSelectLine(entry.item);
+    }
     onQueryChange('');
     setFocused(false);
     setActiveIdx(-1);
@@ -176,14 +203,15 @@ export default function SearchBar({
             </p>
           ) : (
             <div className="flex flex-col gap-2">
-              {matchedLandmarks.length > 0 && (
+              {visiblePlaces.length > 0 && (
                 <div className="flex flex-col gap-1">
                   <p className="px-2 pt-1 text-xs font-medium app-text-muted">Locais</p>
-                  {matchedLandmarks.map((lm, idx) => {
+                  {visiblePlaces.map((place, idx) => {
                     const isHighlighted = activeIdx === idx;
+                    const lm = matchedLandmarks.find((x) => x.id === place.id);
                     return (
                       <div
-                        key={lm.id}
+                        key={place.id}
                         role="option"
                         aria-selected={isHighlighted}
                         className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors duration-150 ${
@@ -194,7 +222,9 @@ export default function SearchBar({
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
-                            onSelectLandmark(lm);
+                            onSelectLandmark(
+                              lm ?? { id: place.id, label: place.label, lat: place.lat, lon: place.lon, zoom: 15.5 }
+                            );
                             onQueryChange('');
                             setFocused(false);
                           }}
@@ -204,15 +234,17 @@ export default function SearchBar({
                             <MapPin className="h-4 w-4" strokeWidth={1.5} />
                           </span>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{lm.label}</p>
-                            <p className="text-xs app-text-muted">Ver paradas próximas</p>
+                            <p className="truncate text-sm font-medium">{place.label}</p>
+                            <p className="truncate text-xs app-text-muted">{place.subtitle}</p>
                           </div>
                         </button>
                         <button
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
-                            onRouteToLandmark(lm);
+                            if (lm) onRouteToLandmark(lm);
+                            else if (onRouteToPlace) onRouteToPlace({ label: place.label, lat: place.lat, lon: place.lon });
+                            else onRouteToLandmark({ id: place.id, label: place.label, lat: place.lat, lon: place.lon });
                             onQueryChange('');
                             setFocused(false);
                           }}
@@ -231,7 +263,7 @@ export default function SearchBar({
                 <div className="flex flex-col gap-1">
                   <p className="px-2 pt-1 text-xs font-medium app-text-muted">Linhas</p>
                   {visibleLines.map((line, i) => {
-                    const entryIdx = matchedLandmarks.length + i;
+                    const entryIdx = visiblePlaces.length + i;
                     const isHighlighted = activeIdx === entryIdx;
                     return (
                       <button

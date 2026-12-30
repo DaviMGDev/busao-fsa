@@ -166,3 +166,53 @@ export function normalizeSearch(s: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
 }
+
+export function formatMinutesHHMM(totalMinutes: number): string {
+  const wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function findNextScheduleDeparture(
+  qros: Array<{ horario: string; tipoDia: string }>,
+  afterMinutes: number,
+  dayOfWeek?: number
+): string | null {
+  if (!Array.isArray(qros) || qros.length === 0) return null;
+
+  const dow =
+    dayOfWeek !== undefined
+      ? dayOfWeek
+      : (() => {
+          try {
+            const wd = new Intl.DateTimeFormat('en-US', {
+              timeZone: 'America/Bahia',
+              weekday: 'short',
+            }).format(new Date());
+            return wd === 'Sun' ? 0 : wd === 'Sat' ? 6 : 1;
+          } catch {
+            return new Date().getDay();
+          }
+        })();
+
+  const dayTypes = Array.from(new Set(qros.map((q) => q.tipoDia)));
+  const preferredType =
+    dow === 0
+      ? dayTypes.find((d) => normalizeSearch(d).includes('dom'))
+      : dow === 6
+        ? dayTypes.find((d) => normalizeSearch(d).includes('sab'))
+        : dayTypes.find((d) => normalizeSearch(d).includes('util'));
+
+  const pool = preferredType ? qros.filter((q) => q.tipoDia === preferredType) : qros;
+  const parsed = pool
+    .map((q) => ({ raw: q.horario, min: parseHHMM(q.horario) }))
+    .filter((x): x is { raw: string; min: number } => x.min !== null)
+    .sort((a, b) => a.min - b.min);
+
+  if (parsed.length === 0) return null;
+
+  const target = ((Math.round(afterMinutes) % 1440) + 1440) % 1440;
+  const upcoming = parsed.find((x) => x.min >= target);
+  return formatMinutesHHMM((upcoming ?? parsed[0]).min);
+}

@@ -1,4 +1,4 @@
-export const FSA_CENTER: [number, number] = [-12.2664, -38.9663];
+export const FSA_CENTER: [number, number] = [-12.2579, -38.9630];
 
 export interface FsaLandmark {
   id: string;
@@ -12,56 +12,56 @@ export const FSA_LANDMARKS: FsaLandmark[] = [
   {
     id: 'terminal-central',
     label: 'Terminal Central',
-    lat: -12.2598,
-    lon: -38.9615,
+    lat: -12.2545,
+    lon: -38.9723,
     zoom: 16,
   },
   {
     id: 'uefs',
     label: 'UEFS',
-    lat: -12.1997,
-    lon: -38.9722,
+    lat: -12.2000,
+    lon: -38.9713,
     zoom: 15,
   },
   {
     id: 'terminal-norte',
     label: 'Terminal Norte',
-    lat: -12.2127,
-    lon: -38.9647,
+    lat: -12.2240,
+    lon: -38.9644,
     zoom: 16,
   },
   {
     id: 'getulio-vargas',
     label: 'Av. Getúlio Vargas',
-    lat: -12.2571,
-    lon: -38.9532,
+    lat: -12.2555,
+    lon: -38.9595,
     zoom: 15,
   },
   {
     id: 'feiraguay',
     label: 'Feiraguay',
-    lat: -12.2591,
-    lon: -38.9686,
+    lat: -12.2601,
+    lon: -38.9682,
     zoom: 16,
   },
   {
     id: 'rodoviaria',
     label: 'Rodoviária',
-    lat: -12.2546,
-    lon: -38.9438,
+    lat: -12.2593,
+    lon: -38.9581,
     zoom: 16,
   },
   {
     id: 'boulevard',
     label: 'Boulevard',
-    lat: -12.2528,
-    lon: -38.9384,
+    lat: -12.2422,
+    lon: -38.9486,
     zoom: 16,
   },
   {
     id: 'tomba',
     label: 'Tomba',
-    lat: -12.2836,
+    lat: -12.2842,
     lon: -38.9571,
     zoom: 15,
   },

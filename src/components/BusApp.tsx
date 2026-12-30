@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import {
+  ArrowRight,
   Bus,
   Crosshair,
   Loader2,
@@ -19,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   Route as RouteIcon,
+  Search,
   Star,
   X,
 } from 'lucide-react';
@@ -85,14 +87,33 @@ const REFRESH_INTERVAL_SEC = 15;
 const FAVORITES_KEY = 'busao_fsa_favorites_v1';
 const RECENT_PLACES_KEY = 'busao_fsa_recent_places_v1';
 
+const SHEET_SNAP_PERCENT: Record<SheetSnap, number> = {
+  closed: 100,
+  half: 42,
+  full: 0,
+};
+
+function isWithinFsaRegion(lat: number, lon: number): boolean {
+  return lat >= -12.6 && lat <= -11.9 && lon >= -39.3 && lon <= -38.6;
+}
+
 export default function BusApp() {
   const isDesktop = useIsDesktop();
   const [theme, setTheme] = useState<ResolvedTheme>('light');
   const [activeTab, setActiveTab] = useState<MainTab>('paradas');
   const [lineSubTab, setLineSubTab] = useState<LineSubTab>('aovivo');
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('closed');
-  const dragStartYRef = useRef<number | null>(null);
+  const dragStateRef = useRef<{
+    startY: number;
+    startTime: number;
+    sheetHeight: number;
+    basePx: number;
+    lastY: number;
+    pointerId: number;
+  } | null>(null);
+  const mobileSheetWrapRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const didAutoGpsRef = useRef(false);
   const tabRefs = useRef<Partial<Record<MainTab, HTMLButtonElement | null>>>({});
 
   const isSheetVisible = isDesktop || sheetSnap !== 'closed';
@@ -100,9 +121,9 @@ export default function BusApp() {
   useEffect(() => {
     const el = sheetRef.current;
     if (!el) return;
-    if (!isSheetVisible) el.setAttribute('inert', '');
-    else el.removeAttribute('inert');
-  }, [isSheetVisible]);
+    if (isDesktop || sheetSnap !== 'closed') el.removeAttribute('inert');
+    else el.setAttribute('inert', '');
+  }, [isDesktop, sheetSnap]);
 
   // Global lines data
   const [allLines, setAllLines] = useState<BusLine[]>([]);
@@ -111,6 +132,7 @@ export default function BusApp() {
 
   // Omni-search bar state
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchGeocodedPlaces, setSearchGeocodedPlaces] = useState<GeocodedPlace[]>([]);
 
   // Filter & live refresh state
   const [accessibleOnly, setAccessibleOnly] = useState(false);
@@ -167,6 +189,7 @@ export default function BusApp() {
   const [routeError, setRouteError] = useState<string | null>(null);
   const [plannedRoutes, setPlannedRoutes] = useState<PlannedRoute[]>([]);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [departAt, setDepartAt] = useState<string>('');
 
   // Favorites
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
@@ -196,7 +219,24 @@ export default function BusApp() {
       const rawRecents = window.localStorage.getItem(RECENT_PLACES_KEY);
       if (rawRecents) {
         const parsedRecents = JSON.parse(rawRecents);
-        if (Array.isArray(parsedRecents)) setRecentPlaces(parsedRecents);
+        if (Array.isArray(parsedRecents)) {
+          let healed = false;
+          const reconciled = parsedRecents.map((item: RecentPlace) => {
+            if (!item || typeof item.label !== 'string') return item;
+            const match = FSA_LANDMARKS.find(
+              (lm) => normalizeSearch(lm.label) === normalizeSearch(item.label)
+            );
+            if (match && (item.lat !== match.lat || item.lon !== match.lon)) {
+              healed = true;
+              return { ...item, lat: match.lat, lon: match.lon };
+            }
+            return item;
+          });
+          setRecentPlaces(reconciled);
+          if (healed) {
+            window.localStorage.setItem(RECENT_PLACES_KEY, JSON.stringify(reconciled));
+          }
+        }
       }
     } catch {
       // ignore
@@ -347,6 +387,31 @@ export default function BusApp() {
     fetchAllLines();
     fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 'Centro', 1000);
   }, [fetchAllLines, fetchNearbyStops]);
+
+  // Auto-detect current GPS on initial load (silent fallback to FSA_CENTER if denied/unavailable)
+  useEffect(() => {
+    if (didAutoGpsRef.current) return;
+    didAutoGpsRef.current = true;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        if (!isWithinFsaRegion(latitude, longitude)) return;
+        setUserLocation({ lat: latitude, lon: longitude });
+        triggerFly(latitude, longitude, 15.6);
+        fetchNearbyStops(latitude, longitude, 'Minha localização', 1000);
+        setRouteOrigin((prev) =>
+          prev ?? { lat: latitude, lon: longitude, label: 'Minha localização' }
+        );
+        setOriginText((prev) => prev || 'Minha localização');
+      },
+      () => {
+        // Silent fallback: keep FSA_CENTER without nagging toast
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  }, [fetchNearbyStops, triggerFly]);
 
   const fetchStopDetails = useCallback(async (cod: number, acessOnly: boolean, silent = false) => {
     if (!silent) {
@@ -564,48 +629,76 @@ export default function BusApp() {
     };
   }, [effectivePlaceField, activeQueryText, mobileRoutePickerOpen]);
 
-  const handlePlanRoute = useCallback(async (origin: SelectedPlace, dest: SelectedPlace) => {
-    setPlanningRoute(true);
-    setRouteError(null);
-    setSelectedLine(null);
-    setLineDetails(null);
-    setSelectedStop(null);
-    setStopDetails(null);
-    setActiveTab('rotas');
-    setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
-    try {
-      const params = new URLSearchParams({
-        oLat: String(origin.lat),
-        oLon: String(origin.lon),
-        dLat: String(dest.lat),
-        dLon: String(dest.lon),
-        oLabel: origin.label,
-        dLabel: dest.label,
-      });
-      const res = await fetch(`/api/rotas/planejar?${params.toString()}`);
-      if (!res.ok) throw new Error('Falha ao calcular rota');
-      const data = (await res.json()) as RoutePlanResponse;
-      setPlannedRoutes(data.routes);
-      if (data.routes.length > 0) {
-        setSelectedRouteId(data.routes[0].id);
-        setFitNonce((n) => n + 1);
-      } else {
-        setSelectedRouteId(null);
-        setRouteError('Não encontramos ônibus direto nem com 1 baldeação entre esses pontos');
-      }
-    } catch {
-      setRouteError('Erro ao calcular rotas agora. Tente novamente');
-    } finally {
-      setPlanningRoute(false);
+  // Debounced geocoding for unified top SearchBar (so any address offers "Ir")
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 3) {
+      setSearchGeocodedPlaces([]);
+      return;
     }
-  }, []);
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { results?: GeocodedPlace[] };
+        if (!cancelled) setSearchGeocodedPlaces(data.results ?? []);
+      } catch {
+        // ignore
+      }
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
+  const handlePlanRoute = useCallback(
+    async (origin: SelectedPlace, dest: SelectedPlace, customDepartAt = departAt) => {
+      setPlanningRoute(true);
+      setRouteError(null);
+      setSelectedLine(null);
+      setLineDetails(null);
+      setSelectedStop(null);
+      setStopDetails(null);
+      setActiveTab('rotas');
+      setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
+      try {
+        const params = new URLSearchParams({
+          oLat: String(origin.lat),
+          oLon: String(origin.lon),
+          dLat: String(dest.lat),
+          dLon: String(dest.lon),
+          oLabel: origin.label,
+          dLabel: dest.label,
+        });
+        if (customDepartAt) params.set('departAt', customDepartAt);
+        const res = await fetch(`/api/rotas/planejar?${params.toString()}`);
+        if (!res.ok) throw new Error('Falha ao calcular rota');
+        const data = (await res.json()) as RoutePlanResponse;
+        setPlannedRoutes(data.routes);
+        if (data.routes.length > 0) {
+          setSelectedRouteId(data.routes[0].id);
+          setFitNonce((n) => n + 1);
+        } else {
+          setSelectedRouteId(null);
+          setRouteError('Não encontramos ônibus direto nem com 1 baldeação entre esses pontos');
+        }
+      } catch {
+        setRouteError('Erro ao calcular rotas agora. Tente novamente');
+      } finally {
+        setPlanningRoute(false);
+      }
+    },
+    [departAt]
+  );
 
   useEffect(() => {
     if (routeOrigin && routeDest && activeTab === 'rotas') {
-      handlePlanRoute(routeOrigin, routeDest);
+      handlePlanRoute(routeOrigin, routeDest, departAt);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeOrigin, routeDest]);
+  }, [routeOrigin, routeDest, departAt]);
 
   const handleUseGpsForOrigin = useCallback(() => {
     if (!navigator.geolocation) {
@@ -761,23 +854,82 @@ export default function BusApp() {
     setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev === 'half' ? 'full' : 'closed'));
   };
 
-  const handleDragStart = (e: React.PointerEvent) => {
-    dragStartYRef.current = e.clientY;
+  const handleDragStart = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const wrap = mobileSheetWrapRef.current;
+    if (!wrap) return;
+    const sheetHeight = wrap.getBoundingClientRect().height || 1;
+    const basePx = sheetHeight * (SHEET_SNAP_PERCENT[sheetSnap] / 100);
+    dragStateRef.current = {
+      startY: e.clientY,
+      lastY: e.clientY,
+      startTime: performance.now(),
+      sheetHeight,
+      basePx,
+      pointerId: e.pointerId,
+    };
+    wrap.style.transition = 'none';
+    e.currentTarget.setPointerCapture(e.pointerId);
   };
 
-  const handleDragEnd = (e: React.PointerEvent) => {
-    if (dragStartYRef.current === null) return;
-    const deltaY = e.clientY - dragStartYRef.current;
-    dragStartYRef.current = null;
-    if (Math.abs(deltaY) < 12) {
+  const handleDragMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    const wrap = mobileSheetWrapRef.current;
+    if (!drag || !wrap) return;
+    drag.lastY = e.clientY;
+    const deltaY = e.clientY - drag.startY;
+    const clampedPx = Math.max(0, Math.min(drag.sheetHeight, drag.basePx + deltaY));
+    wrap.style.transform = `translate3d(0, ${clampedPx}px, 0)`;
+  };
+
+  const handleDragEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    const wrap = mobileSheetWrapRef.current;
+    dragStateRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!drag || !wrap) return;
+
+    const endY = e.clientY || drag.lastY;
+    const deltaY = endY - drag.startY;
+    const elapsedMs = Math.max(16, performance.now() - drag.startTime);
+    const velocity = deltaY / elapsedMs; // px/ms
+
+    wrap.style.transition = '';
+    wrap.style.transform = '';
+
+    if (Math.abs(deltaY) < 8) {
       cycleSheet();
       return;
     }
-    if (deltaY < -40) setSheetSnap((prev) => (prev === 'closed' ? 'half' : 'full'));
-    else if (deltaY > 40) setSheetSnap((prev) => (prev === 'full' ? 'half' : 'closed'));
+
+    if (velocity < -0.45) {
+      setSheetSnap('full');
+      return;
+    }
+    if (velocity > 0.45) {
+      setSheetSnap('closed');
+      return;
+    }
+
+    const finalRatio = Math.max(
+      0,
+      Math.min(1, (drag.basePx + deltaY) / drag.sheetHeight)
+    );
+    if (finalRatio < 0.22) setSheetSnap('full');
+    else if (finalRatio < 0.72) setSheetSnap('half');
+    else setSheetSnap('closed');
   };
 
   const handleTabClick = (id: MainTab) => {
+    if (id === 'rotas' && !routeOrigin && userLocation) {
+      setRouteOrigin({
+        lat: userLocation.lat,
+        lon: userLocation.lon,
+        label: 'Minha localização',
+      });
+      setOriginText('Minha localização');
+    }
     if (isDesktop) {
       setActiveTab(id);
       return;
@@ -809,17 +961,37 @@ export default function BusApp() {
     tabRefs.current[target.id]?.focus();
   };
 
-  const sheetPanelClass =
-    sheetSnap === 'closed'
-      ? 'h-0 opacity-0 pointer-events-none'
-      : sheetSnap === 'half'
-        ? 'h-[46dvh] opacity-100'
-        : 'h-[78dvh] opacity-100';
+  const mobileSheetTransform = `translate3d(0, ${SHEET_SNAP_PERCENT[sheetSnap]}%, 0)`;
+
+  const routeToPlace = useCallback(
+    (place: { label: string; lat: number; lon: number }) => {
+      setDestText(place.label);
+      setRouteDest({ lat: place.lat, lon: place.lon, label: place.label });
+      if (!routeOrigin && userLocation) {
+        setOriginText('Minha localização');
+        setRouteOrigin({
+          lat: userLocation.lat,
+          lon: userLocation.lon,
+          label: 'Minha localização',
+        });
+      }
+      if (!isDesktop && !routeOrigin && !userLocation) {
+        setMobilePickerInitialField('origin');
+        setMobilePickerField('origin');
+        setMobileRoutePickerOpen(true);
+      } else {
+        setActiveTab('rotas');
+        setSheetSnap('half');
+      }
+    },
+    [isDesktop, routeOrigin, userLocation]
+  );
 
   const searchBarProps = {
     query: searchQuery,
     onQueryChange: setSearchQuery,
     matchedLandmarks,
+    geocodedPlaces: searchGeocodedPlaces,
     filteredLines,
     accessibleOnly,
     onToggleAccessible: () => {
@@ -831,15 +1003,202 @@ export default function BusApp() {
     },
     onResetHome: handleResetHome,
     onSelectLandmark: handleSelectLandmark,
-    onRouteToLandmark: (lm: FsaLandmark) => {
-      setDestText(lm.label);
-      setRouteDest({ lat: lm.lat, lon: lm.lon, label: lm.label });
-      setActiveTab('rotas');
-      setSheetSnap('half');
-    },
+    onRouteToLandmark: (lm: FsaLandmark) => routeToPlace({ label: lm.label, lat: lm.lat, lon: lm.lon }),
+    onRouteToPlace: routeToPlace,
     onSelectLine: handleSelectLine,
     onThemeChange: setTheme,
   };
+
+  const tabContent = (
+    <div
+      className={`min-h-0 flex-1 overflow-y-auto overscroll-contain custom-scroll ${
+        !isDesktop && sheetSnap === 'half' ? 'pb-[calc(32dvh+1.5rem)]' : 'pb-6'
+      }`}
+    >
+      <div role="tabpanel" aria-labelledby="tab-paradas" hidden={activeTab !== 'paradas'}>
+        {activeTab === 'paradas' && (
+          <StopsTab
+            selectedStop={selectedStop}
+            stopDetails={stopDetails}
+            loadingStopDetails={loadingStopDetails}
+            stopDetailsError={stopDetailsError}
+            nearbyStops={nearbyStops}
+            loadingStops={loadingStops}
+            stopsError={stopsError}
+            searchOriginLabel={searchOriginLabel}
+            accessibleOnly={accessibleOnly}
+            isStopFavorite={isStopFavorite}
+            onToggleStopFavorite={toggleStopFavorite}
+            onBackToNearby={() => {
+              setSelectedStop(null);
+              setStopDetails(null);
+            }}
+            onSelectStop={handleSelectStop}
+            onOpenLine={openLineByCodeOrSigla}
+            onGoToRoutes={() => {
+              if (!isDesktop) {
+                openMobileRoutePicker();
+              } else {
+                if (!routeOrigin && userLocation) {
+                  setRouteOrigin({
+                    lat: userLocation.lat,
+                    lon: userLocation.lon,
+                    label: 'Minha localização',
+                  });
+                  setOriginText('Minha localização');
+                }
+                setActiveTab('rotas');
+              }
+            }}
+            onRetryStops={() =>
+              fetchNearbyStops(searchCenter.lat, searchCenter.lon, searchOriginLabel, 1000)
+            }
+            onRetryStopDetails={() =>
+              selectedStop && fetchStopDetails(selectedStop.cod, accessibleOnly, false)
+            }
+          />
+        )}
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-linhas" hidden={activeTab !== 'linhas'}>
+        {activeTab === 'linhas' && (
+          <LinesTab
+            allLines={allLines}
+            globalSearchQuery={searchQuery}
+            onClearGlobalSearch={() => setSearchQuery('')}
+            loadingLines={loadingLines}
+            linesError={linesError}
+            selectedLine={selectedLine}
+            lineSubTab={lineSubTab}
+            onLineSubTabChange={setLineSubTab}
+            lineDetails={lineDetails}
+            loadingLineDetails={loadingLineDetails}
+            lineDetailsError={lineDetailsError}
+            visibleVehicles={visibleVehicles}
+            lineTimetable={lineTimetable}
+            loadingTimetable={loadingTimetable}
+            selectedDayType={selectedDayType}
+            onSelectDayType={setSelectedDayType}
+            isLineFavorite={isLineFavorite}
+            onToggleLineFavorite={toggleLineFavorite}
+            onSelectLine={handleSelectLine}
+            onBackToList={() => {
+              setSelectedLine(null);
+              setLineDetails(null);
+              setLineTimetable(null);
+            }}
+            onSelectStop={handleSelectStop}
+            onFocusVehicle={(lat, lon) => triggerFly(lat, lon, 16)}
+            onRetryLines={fetchAllLines}
+            onRetryLineDetails={() => selectedLine && handleSelectLine(selectedLine)}
+          />
+        )}
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-rotas" hidden={activeTab !== 'rotas'}>
+        {activeTab === 'rotas' && (
+          <RoutesTab
+            isDesktop={isDesktop}
+            onOpenMobilePicker={(field) => openMobileRoutePicker(field)}
+            originText={originText}
+            destText={destText}
+            onOriginTextChange={(v) => {
+              setOriginText(v);
+              setRouteOrigin(null);
+            }}
+            onDestTextChange={(v) => {
+              setDestText(v);
+              setRouteDest(null);
+            }}
+            onClearOrigin={() => {
+              setOriginText('');
+              setRouteOrigin(null);
+            }}
+            onClearDest={() => {
+              setDestText('');
+              setRouteDest(null);
+            }}
+            activePlaceField={activePlaceField}
+            onActivePlaceFieldChange={setActivePlaceField}
+            placeSuggestions={placeSuggestions}
+            loadingSuggestions={loadingSuggestions}
+            onPickSuggestion={(field, place) => {
+              const picked: SelectedPlace = {
+                lat: place.lat,
+                lon: place.lon,
+                label: place.label,
+              };
+              addRecentPlace(place);
+              if (field === 'origin') {
+                setOriginText(place.label);
+                setRouteOrigin(picked);
+              } else {
+                setDestText(place.label);
+                setRouteDest(picked);
+              }
+              setActivePlaceField(null);
+            }}
+            onUseGpsForOrigin={handleUseGpsForOrigin}
+            onStartPickOnMap={(field) => {
+              setPickMode(field);
+              setSheetSnap('closed');
+            }}
+            onSwapEndpoints={() => {
+              const tmpText = originText;
+              const tmpPlace = routeOrigin;
+              setOriginText(destText);
+              setRouteOrigin(routeDest);
+              setDestText(tmpText);
+              setRouteDest(tmpPlace);
+            }}
+            onSelectPreset={(o, d) => {
+              setOriginText(o.label);
+              setDestText(d.label);
+              setRouteOrigin(o);
+              setRouteDest(d);
+            }}
+            planningRoute={planningRoute}
+            routeError={routeError}
+            plannedRoutes={plannedRoutes}
+            selectedRouteId={selectedRouteId}
+            onSelectRoute={(id) => {
+              setSelectedRouteId(id);
+              setFitNonce((n) => n + 1);
+            }}
+            onClearAll={clearAllRoutes}
+            onRetryRoute={() => routeOrigin && routeDest && handlePlanRoute(routeOrigin, routeDest, departAt)}
+            onOpenLine={openLineByCodeOrSigla}
+            departAt={departAt}
+            onDepartAtChange={setDepartAt}
+            onInspectStop={(s) =>
+              handleSelectStop({
+                cod: s.cod,
+                siu: '',
+                nome: s.nome,
+                lat: s.lat,
+                lon: s.lon,
+              })
+            }
+          />
+        )}
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-favoritos" hidden={activeTab !== 'favoritos'}>
+        {activeTab === 'favoritos' && (
+          <FavoritesTab
+            favorites={favorites}
+            onSelectStop={handleSelectStop}
+            onSelectLine={handleSelectLine}
+            onRemoveFavorite={(fav) =>
+              persistFavorites(
+                favorites.filter((f) => !(f.type === fav.type && f.cod === fav.cod))
+              )
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden app-surface">
@@ -1042,40 +1401,19 @@ export default function BusApp() {
         </div>
       )}
 
-      {/* Unified Desktop Sidebar / Mobile Fixed Bottom Bar + Slide-up Sheet */}
+      {/* Desktop Unified Sidebar */}
       <aside
         aria-label="Painel de paradas, linhas, rotas e favoritos"
-        className="fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t app-panel md:bottom-4 md:left-4 md:right-auto md:top-4 md:h-auto md:w-[400px] md:rounded-2xl md:border lg:w-[420px]"
+        className="fixed bottom-4 left-4 top-4 z-20 hidden w-[400px] flex-col overflow-hidden rounded-2xl border app-panel md:flex lg:w-[420px]"
       >
-        {/* Mobile GPS Button anchored directly above actual sheet/bar top edge */}
-        {sheetSnap !== 'full' && (
-          <button
-            type="button"
-            onClick={handleLocateGps}
-            aria-label="Usar minha localização GPS"
-            title="Minha localização"
-            className="absolute -top-14 right-3 flex h-11 w-11 items-center justify-center rounded-[10px] border app-panel transition-colors duration-150 active:scale-[0.98] md:hidden cursor-pointer"
-          >
-            {locatingGps ? (
-              <Loader2 className="h-[18px] w-[18px] animate-spin app-accent-text" strokeWidth={1.5} />
-            ) : (
-              <Crosshair className="h-[18px] w-[18px] app-accent-text" strokeWidth={1.5} />
-            )}
-          </button>
-        )}
-
-        {/* Desktop Integrated Search Header */}
-        <div className="hidden shrink-0 md:order-1 md:block">
+        <div className="shrink-0">
           <SearchBar {...searchBarProps} />
         </div>
 
-        {/* Main 4-Tab Bar (fixed opaque bottom bar on mobile; top bar below search on desktop) */}
         <div
           role="tablist"
           aria-label="Seções do Busão FSA"
-          className={`main-tablist order-2 grid shrink-0 grid-cols-4 app-border pb-[env(safe-area-inset-bottom)] md:order-2 md:border-b md:border-t-0 md:pb-0 ${
-            sheetSnap === 'closed' ? 'border-t-0' : 'border-t'
-          }`}
+          className="main-tablist grid shrink-0 grid-cols-4 border-b app-border"
         >
           {TAB_ITEMS.map(({ id, label, icon: Icon }, idx) => {
             const selected = isSheetVisible && activeTab === id;
@@ -1083,15 +1421,15 @@ export default function BusApp() {
               <button
                 key={id}
                 ref={(el) => {
-                  tabRefs.current[id] = el;
+                  if (isDesktop) tabRefs.current[id] = el;
                 }}
-                id={`tab-${id}`}
+                id={isDesktop ? `tab-${id}` : undefined}
                 type="button"
                 role="tab"
                 aria-selected={selected}
                 onClick={() => handleTabClick(id)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`flex h-13 flex-col items-center justify-center gap-1 text-xs font-medium leading-none transition-colors duration-150 md:h-11 md:flex-row md:gap-2 cursor-pointer ${
+                className={`flex h-11 items-center justify-center gap-2 text-xs font-medium leading-none transition-colors duration-150 cursor-pointer ${
                   selected ? '' : 'app-text-muted hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -1102,18 +1440,73 @@ export default function BusApp() {
           })}
         </div>
 
-        {/* Expandable Sheet Panel (slides up above fixed bar on mobile; always open on desktop) */}
-        <div
+        {isDesktop && tabContent}
+      </aside>
+
+      {/* Mobile GPU-Composited Sliding Sheet Container (slides behind fixed z-30 tab bar) */}
+      <div
+        ref={mobileSheetWrapRef}
+        style={{ transform: mobileSheetTransform }}
+        className="fixed inset-x-0 bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-20 flex h-[76dvh] flex-col will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:hidden"
+      >
+        {/* Mobile Floating "Para onde você vai?" CTA Bar */}
+        <button
+          type="button"
+          onClick={() => {
+            if (plannedRoutes.length > 0) {
+              setActiveTab('rotas');
+              setSheetSnap('half');
+            } else {
+              openMobileRoutePicker();
+            }
+          }}
+          className={`absolute -top-14 left-3 right-16 flex h-11 items-center gap-2.5 rounded-[10px] border px-3 text-left app-panel transition-opacity duration-200 active:scale-[0.99] cursor-pointer ${
+            sheetSnap === 'closed' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <Search className="h-4 w-4 shrink-0 app-accent-text" strokeWidth={1.75} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">
+            {plannedRoutes.length > 0 && originText && destText
+              ? `${originText} → ${destText}`
+              : 'Para onde você vai?'}
+          </span>
+          <ArrowRight className="h-4 w-4 shrink-0 app-text-muted" strokeWidth={1.5} aria-hidden="true" />
+        </button>
+
+        {/* Mobile GPS Button anchored directly above sliding sheet edge */}
+        <button
+          type="button"
+          onClick={handleLocateGps}
+          aria-label="Usar minha localização GPS"
+          title="Minha localização"
+          className={`absolute -top-14 right-3 flex h-11 w-11 items-center justify-center rounded-[10px] border app-panel transition-opacity duration-200 active:scale-[0.98] cursor-pointer ${
+            sheetSnap !== 'full' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          {locatingGps ? (
+            <Loader2 className="h-[18px] w-[18px] animate-spin app-accent-text" strokeWidth={1.5} />
+          ) : (
+            <Crosshair className="h-[18px] w-[18px] app-accent-text" strokeWidth={1.5} />
+          )}
+        </button>
+
+        {/* Inner Sheet Card (inert when closed so floating CTA & GPS remain clickable) */}
+        <aside
           ref={sheetRef}
+          aria-label="Painel de paradas, linhas, rotas e favoritos"
           aria-hidden={!isSheetVisible}
-          className={`order-1 flex min-h-0 flex-col overflow-hidden transition-[height,opacity] duration-250 ease-[var(--ease-ui)] md:order-3 md:h-auto md:flex-1 md:opacity-100 md:pointer-events-auto ${sheetPanelClass}`}
+          className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-2xl border-t app-panel ${
+            sheetSnap === 'closed' ? 'pointer-events-none' : 'pointer-events-auto'
+          }`}
         >
           {/* Mobile Drag Pill + Close Button */}
-          <div className="relative flex h-9 w-full shrink-0 items-center justify-center md:hidden">
+          <div className="relative flex h-9 w-full shrink-0 items-center justify-center">
             <button
               type="button"
               onPointerDown={handleDragStart}
+              onPointerMove={handleDragMove}
               onPointerUp={handleDragEnd}
+              onPointerCancel={handleDragEnd}
               aria-label="Arraste ou toque para ajustar a altura do painel"
               className="flex h-full w-full touch-none items-center justify-center cursor-grab active:cursor-grabbing"
             >
@@ -1129,174 +1522,40 @@ export default function BusApp() {
             </button>
           </div>
 
-          {/* Scrollable Tab Content */}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 custom-scroll">
-            <div role="tabpanel" aria-labelledby="tab-paradas" hidden={activeTab !== 'paradas'}>
-              {activeTab === 'paradas' && (
-                <StopsTab
-                  selectedStop={selectedStop}
-                  stopDetails={stopDetails}
-                  loadingStopDetails={loadingStopDetails}
-                  stopDetailsError={stopDetailsError}
-                  nearbyStops={nearbyStops}
-                  loadingStops={loadingStops}
-                  stopsError={stopsError}
-                  searchOriginLabel={searchOriginLabel}
-                  accessibleOnly={accessibleOnly}
-                  isStopFavorite={isStopFavorite}
-                  onToggleStopFavorite={toggleStopFavorite}
-                  onBackToNearby={() => {
-                    setSelectedStop(null);
-                    setStopDetails(null);
-                  }}
-                  onSelectStop={handleSelectStop}
-                  onOpenLine={openLineByCodeOrSigla}
-                  onGoToRoutes={() => {
-                    if (!isDesktop) {
-                      openMobileRoutePicker();
-                    } else {
-                      setActiveTab('rotas');
-                    }
-                  }}
-                  onRetryStops={() =>
-                    fetchNearbyStops(searchCenter.lat, searchCenter.lon, searchOriginLabel, 1000)
-                  }
-                  onRetryStopDetails={() =>
-                    selectedStop && fetchStopDetails(selectedStop.cod, accessibleOnly, false)
-                  }
-                />
-              )}
-            </div>
+          {!isDesktop && tabContent}
+        </aside>
+      </div>
 
-            <div role="tabpanel" aria-labelledby="tab-linhas" hidden={activeTab !== 'linhas'}>
-              {activeTab === 'linhas' && (
-                <LinesTab
-                  allLines={allLines}
-                  globalSearchQuery={searchQuery}
-                  onClearGlobalSearch={() => setSearchQuery('')}
-                  loadingLines={loadingLines}
-                  linesError={linesError}
-                  selectedLine={selectedLine}
-                  lineSubTab={lineSubTab}
-                  onLineSubTabChange={setLineSubTab}
-                  lineDetails={lineDetails}
-                  loadingLineDetails={loadingLineDetails}
-                  lineDetailsError={lineDetailsError}
-                  visibleVehicles={visibleVehicles}
-                  lineTimetable={lineTimetable}
-                  loadingTimetable={loadingTimetable}
-                  selectedDayType={selectedDayType}
-                  onSelectDayType={setSelectedDayType}
-                  isLineFavorite={isLineFavorite}
-                  onToggleLineFavorite={toggleLineFavorite}
-                  onSelectLine={handleSelectLine}
-                  onBackToList={() => {
-                    setSelectedLine(null);
-                    setLineDetails(null);
-                    setLineTimetable(null);
-                  }}
-                  onSelectStop={handleSelectStop}
-                  onFocusVehicle={(lat, lon) => triggerFly(lat, lon, 16)}
-                  onRetryLines={fetchAllLines}
-                  onRetryLineDetails={() => selectedLine && handleSelectLine(selectedLine)}
-                />
-              )}
-            </div>
-
-            <div role="tabpanel" aria-labelledby="tab-rotas" hidden={activeTab !== 'rotas'}>
-              {activeTab === 'rotas' && (
-                <RoutesTab
-                  isDesktop={isDesktop}
-                  onOpenMobilePicker={(field) => openMobileRoutePicker(field)}
-                  originText={originText}
-                  destText={destText}
-                  onOriginTextChange={(v) => {
-                    setOriginText(v);
-                    setRouteOrigin(null);
-                  }}
-                  onDestTextChange={(v) => {
-                    setDestText(v);
-                    setRouteDest(null);
-                  }}
-                  onClearOrigin={() => {
-                    setOriginText('');
-                    setRouteOrigin(null);
-                  }}
-                  onClearDest={() => {
-                    setDestText('');
-                    setRouteDest(null);
-                  }}
-                  activePlaceField={activePlaceField}
-                  onActivePlaceFieldChange={setActivePlaceField}
-                  placeSuggestions={placeSuggestions}
-                  loadingSuggestions={loadingSuggestions}
-                  onPickSuggestion={(field, place) => {
-                    const picked: SelectedPlace = {
-                      lat: place.lat,
-                      lon: place.lon,
-                      label: place.label,
-                    };
-                    addRecentPlace(place);
-                    if (field === 'origin') {
-                      setOriginText(place.label);
-                      setRouteOrigin(picked);
-                    } else {
-                      setDestText(place.label);
-                      setRouteDest(picked);
-                    }
-                    setActivePlaceField(null);
-                  }}
-                  onUseGpsForOrigin={handleUseGpsForOrigin}
-                  onStartPickOnMap={(field) => {
-                    setPickMode(field);
-                    setSheetSnap('closed');
-                  }}
-                  onSwapEndpoints={() => {
-                    const tmpText = originText;
-                    const tmpPlace = routeOrigin;
-                    setOriginText(destText);
-                    setRouteOrigin(routeDest);
-                    setDestText(tmpText);
-                    setRouteDest(tmpPlace);
-                  }}
-                  onSelectPreset={(o, d) => {
-                    setOriginText(o.label);
-                    setDestText(d.label);
-                    setRouteOrigin(o);
-                    setRouteDest(d);
-                  }}
-                  planningRoute={planningRoute}
-                  routeError={routeError}
-                  plannedRoutes={plannedRoutes}
-                  selectedRouteId={selectedRouteId}
-                  onSelectRoute={(id) => {
-                    setSelectedRouteId(id);
-                    setFitNonce((n) => n + 1);
-                  }}
-                  onClearAll={clearAllRoutes}
-                  onRetryRoute={() => routeOrigin && routeDest && handlePlanRoute(routeOrigin, routeDest)}
-                  onOpenLine={openLineByCodeOrSigla}
-                />
-              )}
-            </div>
-
-            <div role="tabpanel" aria-labelledby="tab-favoritos" hidden={activeTab !== 'favoritos'}>
-              {activeTab === 'favoritos' && (
-                <FavoritesTab
-                  favorites={favorites}
-                  onSelectStop={handleSelectStop}
-                  onSelectLine={handleSelectLine}
-                  onRemoveFavorite={(fav) =>
-                    persistFavorites(
-                      favorites.filter((f) => !(f.type === fav.type && f.cod === fav.cod))
-                    )
-                  }
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      </aside>
+      {/* Mobile Fixed Opaque 4-Tab Bottom Bar */}
+      <div
+        role="tablist"
+        aria-label="Seções do Busão FSA"
+        className="main-tablist fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t app-border app-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+      >
+        {TAB_ITEMS.map(({ id, label, icon: Icon }, idx) => {
+          const selected = isSheetVisible && activeTab === id;
+          return (
+            <button
+              key={id}
+              ref={(el) => {
+                if (!isDesktop) tabRefs.current[id] = el;
+              }}
+              id={!isDesktop ? `tab-${id}` : undefined}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => handleTabClick(id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              className={`flex h-13 flex-col items-center justify-center gap-1 text-xs font-medium leading-none transition-colors duration-150 cursor-pointer ${
+                selected ? '' : 'app-text-muted hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
 
       {/* Mobile Full-Screen Route Picker (Uber/Google Maps style) */}
       <MobileRoutePicker

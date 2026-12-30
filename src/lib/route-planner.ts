@@ -23,6 +23,7 @@ export interface PlanOptions {
   maxWalkMeters?: number;
   maxTransferWalkMeters?: number;
   maxResults?: number;
+  includeWalkOnly?: boolean;
 }
 
 const WALK_SPEED_M_PER_MIN = 75; // ~4.5 km/h
@@ -30,6 +31,7 @@ const BUS_SPEED_M_PER_MIN = 300; // ~18 km/h urban avg
 const DWELL_MIN_PER_STOP = 0.35;
 const INITIAL_WAIT_MIN = 6;
 const TRANSFER_WAIT_MIN = 7;
+const MAX_WALK_ONLY_STRAIGHT_METERS = 2200;
 
 interface NearbyCandidate {
   cod: number;
@@ -171,7 +173,33 @@ export function planTransitRoutes(
 ): PlannedRoute[] {
   const maxResults = options.maxResults ?? 6;
   const maxTransferWalk = options.maxTransferWalkMeters ?? 250;
+  const includeWalkOnly = options.includeWalkOnly !== false;
   let maxWalk = options.maxWalkMeters ?? 850;
+
+  const directDist = haversineMeters(
+    origin.lat,
+    origin.lon,
+    destination.lat,
+    destination.lon
+  );
+  const walkOnlyRoute: PlannedRoute | null =
+    includeWalkOnly && directDist > 0 && directDist <= MAX_WALK_ONLY_STRAIGHT_METERS
+      ? {
+          id: 'walk-only',
+          transfers: 0,
+          totalMinutes: walkMinutes(directDist),
+          totalWalkMeters: Math.round(directDist),
+          legs: [
+            makeWalkLeg(
+              origin.label || 'Origem',
+              destination.label || 'Destino',
+              origin,
+              destination,
+              directDist
+            ),
+          ],
+        }
+      : null;
 
   let originStops = findNearbyStops(graph, origin, maxWalk, 18);
   let destStops = findNearbyStops(graph, destination, maxWalk, 18);
@@ -183,7 +211,7 @@ export function planTransitRoutes(
   }
 
   if (originStops.length === 0 || destStops.length === 0) {
-    return [];
+    return walkOnlyRoute ? [walkOnlyRoute] : [];
   }
 
   const originMap = new Map(originStops.map((s) => [s.cod, s]));
@@ -632,6 +660,22 @@ function snapStopCoordsToBusEndpoints(route: PlannedRoute): PlannedRoute {
 
   return { ...route, legs, transferPoint };
 }
+
+  if (walkOnlyRoute) {
+    const fastestBusMin = combined[0]?.totalMinutes ?? Infinity;
+    if (combined.length < maxResults) {
+      combined.push(walkOnlyRoute);
+    } else if (walkOnlyRoute.totalMinutes <= fastestBusMin + 10) {
+      combined[combined.length - 1] = walkOnlyRoute;
+    }
+    if (walkOnlyRoute.totalMinutes <= fastestBusMin) {
+      const idx = combined.indexOf(walkOnlyRoute);
+      if (idx > 0) {
+        combined.splice(idx, 1);
+        combined.unshift(walkOnlyRoute);
+      }
+    }
+  }
 
   return combined.map(snapStopCoordsToBusEndpoints);
 }
