@@ -80,6 +80,10 @@ function formatWord(word: string, isFirst: boolean): string {
   if (UPPER_ACRONYMS.has(upper)) return `${prefix}${upper}${suffix}`;
 
   const lower = core.toLowerCase();
+  // Capitalize single-letter abbreviated initials with trailing period, e.g. "a." -> "A."
+  if (lower.length === 1 && suffix.startsWith('.')) {
+    return `${prefix}${upper}${suffix}`;
+  }
   if (!isFirst && LOWER_WORDS.has(lower)) return `${prefix}${lower}${suffix}`;
 
   return `${prefix}${lower.charAt(0).toUpperCase()}${lower.slice(1)}${suffix}`;
@@ -87,22 +91,46 @@ function formatWord(word: string, isFirst: boolean): string {
 
 export function formatTransitName(raw: string | null | undefined): string {
   if (!raw) return '';
-  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  let cleaned = raw.replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
 
-  // Fix common missing accent on "ESTAÇÃO" / "SAÍDA" from API when uppercase
+  // Remove redundant city/state suffixes and trailing commas from stop addresses
+  cleaned = cleaned
+    .replace(/,\s*feira de santana(?:\s*-\s*ba)?$/i, '')
+    .replace(/\s*-\s*feira de santana(?:\s*-\s*ba)?$/i, '')
+    .replace(/,+$/g, '')
+    .trim();
+  if (!cleaned) return '';
+
+  // Fix common missing accents from SIU Mobile API for Feira de Santana names
   const normalized = cleaned
+    .replace(/\bOLHOS\s+D\s*'?\s*AGUA\b/gi, "Olhos d'Água")
+    .replace(/\bOLHOS\s+DAGUA\b/gi, "Olhos d'Água")
     .replace(/\bESTACAO\b/gi, (m) => (m === m.toUpperCase() ? 'ESTAÇÃO' : 'Estação'))
     .replace(/\bSAIDA\b/gi, (m) => (m === m.toUpperCase() ? 'SAÍDA' : 'Saída'))
     .replace(/\bRODOVIARIA\b/gi, (m) => (m === m.toUpperCase() ? 'RODOVIÁRIA' : 'Rodoviária'))
     .replace(/\bUNIVERSIDADE\b/gi, (m) =>
       m === m.toUpperCase() ? 'UNIVERSIDADE' : 'Universidade'
     )
-    .replace(/\bPRACA\b/gi, (m) => (m === m.toUpperCase() ? 'PRAÇA' : 'Praça'));
+    .replace(/\bPRACA\b/gi, (m) => (m === m.toUpperCase() ? 'PRAÇA' : 'Praça'))
+    .replace(/\bIPE\b/gi, 'Ipê')
+    .replace(/\bJOAO\b/gi, 'João')
+    .replace(/\bJOSE\b/gi, 'José')
+    .replace(/\bSAO\b/gi, 'São')
+    .replace(/\bFALCAO\b/gi, 'Falcão')
+    .replace(/\bGETULIO\b/gi, 'Getúlio')
+    .replace(/\bIPUACU\b/gi, 'Ipuaçu')
+    .replace(/\bTRES\b/gi, 'Três')
+    .replace(/\bCONCEICAO\b/gi, 'Conceição')
+    .replace(/\bBARAUNAS\b/gi, 'Baraúnas')
+    .replace(/\bKALILANDIA\b/gi, 'Kalilândia')
+    .replace(/\bANTONIO\b/gi, 'Antônio')
+    .replace(/\bQUIT[EÉ]RIA\b/gi, 'Quitéria');
 
   const tokens = normalized.split(' ');
   return tokens
     .map((tok, i) => {
+      if (tok === "d'Água") return tok;
       const prev = i > 0 ? tokens[i - 1] : '';
       const isFirst = i === 0 || prev === '-' || prev === '/' || prev.endsWith('/');
       return formatWord(tok, isFirst);
@@ -215,4 +243,101 @@ export function findNextScheduleDeparture(
   const target = ((Math.round(afterMinutes) % 1440) + 1440) % 1440;
   const upcoming = parsed.find((x) => x.min >= target);
   return formatMinutesHHMM((upcoming ?? parsed[0]).min);
+}
+
+export interface RouteTimingInput {
+  baseStartMin: number;
+  initialWalkMin: number;
+  restOfTripMinutes: number; // bus + transfer walks + final walk
+  transferWaitMinutes: number;
+  hasBus: boolean;
+  liveWaitMinutes?: number | null;
+  scheduledDepartureHHMM?: string | null;
+}
+
+export interface RouteTimingResult {
+  totalMinutes: number;
+  waitMinutes: number;
+  estimatedDepartureTime: string;
+  estimatedArrivalTime: string;
+  isNextDay: boolean;
+}
+
+const MAX_WAIT_BEFORE_NEXT_DAY_MIN = 180;
+
+export function computeRouteTiming({
+  baseStartMin,
+  initialWalkMin,
+  restOfTripMinutes,
+  transferWaitMinutes,
+  hasBus,
+  liveWaitMinutes,
+  scheduledDepartureHHMM,
+}: RouteTimingInput): RouteTimingResult {
+  if (!hasBus) {
+    const totalMinutes = Math.max(1, Math.round(initialWalkMin + restOfTripMinutes));
+    return {
+      totalMinutes,
+      waitMinutes: 0,
+      estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
+      estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
+      isNextDay: false,
+    };
+  }
+
+  // Case 1: Live relative arrival ("8 min")
+  if (typeof liveWaitMinutes === 'number' && Number.isFinite(liveWaitMinutes)) {
+    const waitMinutes = Math.max(0, liveWaitMinutes);
+    const totalMinutes = waitMinutes + transferWaitMinutes + initialWalkMin + restOfTripMinutes;
+    return {
+      totalMinutes: Math.max(1, Math.round(totalMinutes)),
+      waitMinutes,
+      estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
+      estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
+      isNextDay: false,
+    };
+  }
+
+  // Case 2: Concrete departure clock ("SAÍDA: 19:00" or QRO "05:50")
+  if (scheduledDepartureHHMM) {
+    const depMin = parseHHMM(scheduledDepartureHHMM);
+    if (depMin !== null) {
+      const arrivalAtStop = baseStartMin + initialWalkMin;
+      let diff = depMin - arrivalAtStop;
+      if (diff < 0) diff += 1440;
+
+      // Departure is far away (> 15 min wait): recommend leaving just in time instead of waiting at the curb
+      if (diff > 15) {
+        const totalMinutes = initialWalkMin + restOfTripMinutes + transferWaitMinutes;
+        return {
+          totalMinutes: Math.max(1, Math.round(totalMinutes)),
+          waitMinutes: 0,
+          estimatedDepartureTime: formatMinutesHHMM(depMin - initialWalkMin),
+          estimatedArrivalTime: formatMinutesHHMM(depMin + restOfTripMinutes + transferWaitMinutes),
+          isNextDay: diff > MAX_WAIT_BEFORE_NEXT_DAY_MIN,
+        };
+      }
+
+      const waitMinutes = Math.max(0, diff);
+      const totalMinutes = initialWalkMin + waitMinutes + restOfTripMinutes + transferWaitMinutes;
+      return {
+        totalMinutes: Math.max(1, Math.round(totalMinutes)),
+        waitMinutes,
+        estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
+        estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
+        isNextDay: false,
+      };
+    }
+  }
+
+  // Case 3: No live ETA and no schedule available
+  const waitMinutes = 6;
+  const totalMinutes = waitMinutes + transferWaitMinutes + initialWalkMin + restOfTripMinutes;
+  return {
+    totalMinutes: Math.max(1, Math.round(totalMinutes)),
+    waitMinutes,
+    estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
+    estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
+    isNextDay: false,
+  };
 }

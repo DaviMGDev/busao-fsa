@@ -64,11 +64,15 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
       }
     };
 
+    const handleSync = () => sync();
+
     mql.addEventListener('change', handleMedia);
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('busao-theme-change', handleSync);
     return () => {
       mql.removeEventListener('change', handleMedia);
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('busao-theme-change', handleSync);
     };
   }, [onResolvedChange]);
 
@@ -92,6 +96,7 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
     applyMeta(nextOverride);
     setResolved(target);
     onResolvedChange?.(target);
+    window.dispatchEvent(new Event('busao-theme-change'));
   };
 
   const label =

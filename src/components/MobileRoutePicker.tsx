@@ -91,11 +91,16 @@ export default function MobileRoutePicker({
   }, [open, initialField]);
 
   const sortedLandmarks = useMemo(() => {
-    return FSA_LANDMARKS.map((lm) => ({
-      ...lm,
-      dist: haversineMeters(referenceCenter.lat, referenceCenter.lon, lm.lat, lm.lon),
-    })).sort((a, b) => a.dist - b.dist);
-  }, [referenceCenter.lat, referenceCenter.lon]);
+    const recentKeys = new Set(recentPlaces.map((r) => r.label.trim().toLowerCase()));
+    return FSA_LANDMARKS.filter(
+      (lm) => !recentKeys.has(lm.label.trim().toLowerCase())
+    )
+      .map((lm) => ({
+        ...lm,
+        dist: haversineMeters(referenceCenter.lat, referenceCenter.lon, lm.lat, lm.lon),
+      }))
+      .sort((a, b) => a.dist - b.dist);
+  }, [recentPlaces, referenceCenter.lat, referenceCenter.lon]);
 
   if (!open) return null;
 
@@ -146,20 +151,20 @@ export default function MobileRoutePicker({
       className="fixed inset-0 z-50 flex flex-col app-surface md:hidden"
     >
       {/* Top Bar */}
-      <div className="flex shrink-0 items-center gap-2 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
+      <div className="flex shrink-0 items-center gap-2 border-b app-border app-card px-3 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))]">
         <button
           type="button"
           onClick={onClose}
           aria-label="Voltar"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
         >
-          <ArrowLeft className="h-5 w-5" strokeWidth={1.5} />
+          <ArrowLeft className="h-5 w-5" strokeWidth={1.75} />
         </button>
         <h2 className="text-sm font-semibold">Planejar rota</h2>
       </div>
 
       {/* Origin & Destination Inputs */}
-      <div className="flex shrink-0 items-center gap-2 px-3 pb-3">
+      <div className="flex shrink-0 items-center gap-2 px-3 pb-3 pt-3">
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div
             className={`flex items-center gap-2.5 rounded-xl border px-3 app-card transition-colors duration-150 ${
@@ -190,7 +195,7 @@ export default function MobileRoutePicker({
                   originInputRef.current?.focus();
                 }}
                 aria-label="Limpar origem"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md app-text-muted cursor-pointer"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-text-muted cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
@@ -202,7 +207,11 @@ export default function MobileRoutePicker({
               activeField === 'destination' ? 'border-[var(--accent)]' : 'app-border'
             }`}
           >
-            <Flag className="h-4 w-4 shrink-0 app-text-secondary" strokeWidth={1.5} aria-hidden="true" />
+            <Flag
+              className="h-4 w-4 shrink-0 app-amber-text"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
             <input
               ref={destInputRef}
               type="text"
@@ -223,7 +232,7 @@ export default function MobileRoutePicker({
                   destInputRef.current?.focus();
                 }}
                 aria-label="Limpar destino"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md app-text-muted cursor-pointer"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg app-text-muted cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
@@ -235,9 +244,9 @@ export default function MobileRoutePicker({
           type="button"
           onClick={onSwapEndpoints}
           aria-label="Inverter origem e destino"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border app-border app-subtle app-text-secondary transition-colors duration-150 app-hover cursor-pointer"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border app-border app-subtle app-text-secondary transition-colors duration-150 app-hover cursor-pointer"
         >
-          <ArrowUpDown className="h-4 w-4" strokeWidth={1.5} />
+          <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} />
         </button>
       </div>
 
@@ -252,17 +261,21 @@ export default function MobileRoutePicker({
               window.setTimeout(() => destInputRef.current?.focus(), 60);
             }
           }}
-          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border app-border app-subtle px-3 py-1.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
+          className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-medium transition-opacity duration-150 hover:opacity-90 cursor-pointer ${
+            activeField === 'origin' && originText.trim() !== 'Minha localização'
+              ? 'border-transparent app-accent-soft'
+              : 'app-border app-card app-text-secondary'
+          }`}
         >
-          <Crosshair className="h-4 w-4 app-accent-text" strokeWidth={1.5} />
+          <Crosshair className="h-4 w-4" strokeWidth={1.75} />
           Minha localização
         </button>
         <button
           type="button"
           onClick={() => onPickOnMap(activeField)}
-          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border app-border app-subtle px-3 py-1.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
+          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
         >
-          <MapPin className="h-4 w-4 app-text-secondary" strokeWidth={1.5} />
+          <MapPin className="h-4 w-4 app-text-secondary" strokeWidth={1.75} />
           Escolher no mapa
         </button>
         {favoriteStops.slice(0, 4).map((fav) => (
@@ -277,9 +290,9 @@ export default function MobileRoutePicker({
                 lon: fav.lon,
               })
             }
-            className="inline-flex min-h-[36px] max-w-[180px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
+            className="inline-flex min-h-[36px] max-w-[180px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
           >
-            <Star className="h-3.5 w-3.5 shrink-0 app-fav-active" strokeWidth={1.5} />
+            <Star className="h-3.5 w-3.5 shrink-0 app-fav-active" strokeWidth={1.75} />
             <span className="truncate">{formatTransitName(fav.nome)}</span>
           </button>
         ))}
@@ -322,14 +335,20 @@ export default function MobileRoutePicker({
                       }
                       className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 app-hover cursor-pointer"
                     >
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full app-subtle app-text-secondary">
-                        <MapPin className="h-4 w-4" strokeWidth={1.5} />
+                      <span
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                          place.source === 'landmark'
+                            ? 'app-accent-soft'
+                            : 'app-subtle app-text-secondary'
+                        }`}
+                      >
+                        <MapPin className="h-4 w-4" strokeWidth={1.75} />
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{place.label}</p>
                         <p className="truncate text-xs app-text-muted">{place.subtitle}</p>
                       </div>
-                      <span className="font-signage shrink-0 text-xs app-text-muted">
+                      <span className="font-signage shrink-0 text-right text-xs font-medium app-text-muted">
                         {formatDistance(dist)}
                       </span>
                     </button>
@@ -342,12 +361,12 @@ export default function MobileRoutePicker({
           <div className="flex flex-col">
             {recentPlaces.length > 0 && (
               <section>
-                <div className="flex items-center justify-between px-4 pb-1 pt-3">
-                  <h3 className="text-xs font-medium app-text-muted">Recentes</h3>
+                <div className="flex items-center justify-between px-4 pb-1.5 pt-3">
+                  <h3 className="text-xs font-semibold app-text-muted">Recentes</h3>
                   <button
                     type="button"
                     onClick={onClearRecents}
-                    className="text-xs font-medium app-accent-text cursor-pointer"
+                    className="text-xs font-medium app-accent-text hover:underline cursor-pointer"
                   >
                     Limpar
                   </button>
@@ -374,14 +393,14 @@ export default function MobileRoutePicker({
                           }
                           className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 app-hover cursor-pointer"
                         >
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full app-subtle app-text-secondary">
-                            <Clock className="h-4 w-4" strokeWidth={1.5} />
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl app-subtle app-text-secondary">
+                            <Clock className="h-4 w-4" strokeWidth={1.75} />
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-medium">{item.label}</p>
                             <p className="truncate text-xs app-text-muted">{item.subtitle}</p>
                           </div>
-                          <span className="font-signage shrink-0 text-xs app-text-muted">
+                          <span className="font-signage shrink-0 text-right text-xs font-medium app-text-muted">
                             {formatDistance(dist)}
                           </span>
                         </button>
@@ -392,8 +411,9 @@ export default function MobileRoutePicker({
               </section>
             )}
 
+            {sortedLandmarks.length > 0 && (
             <section>
-              <h3 className="px-4 pb-1 pt-4 text-xs font-medium app-text-muted">
+              <h3 className="px-4 pb-1.5 pt-4 text-xs font-semibold app-text-muted">
                 Locais em Feira de Santana
               </h3>
               <ul className="divide-y app-border">
@@ -411,14 +431,14 @@ export default function MobileRoutePicker({
                       }
                       className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 app-hover cursor-pointer"
                     >
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full app-subtle app-text-secondary">
-                        <MapPin className="h-4 w-4" strokeWidth={1.5} />
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl app-accent-soft">
+                        <MapPin className="h-4 w-4" strokeWidth={1.75} />
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{lm.label}</p>
                         <p className="truncate text-xs app-text-muted">Feira de Santana, BA</p>
                       </div>
-                      <span className="font-signage shrink-0 text-xs app-text-muted">
+                      <span className="font-signage shrink-0 text-right text-xs font-medium app-text-muted">
                         {formatDistance(lm.dist)}
                       </span>
                     </button>
@@ -426,6 +446,7 @@ export default function MobileRoutePicker({
                 ))}
               </ul>
             </section>
+            )}
           </div>
         )}
       </div>

@@ -11,8 +11,10 @@ import {
 import {
   ArrowRight,
   Bus,
+  Clock,
   Crosshair,
   Loader2,
+  Map as MapIcon,
   MapPin,
   Minus,
   Pause,
@@ -26,11 +28,22 @@ import {
 } from 'lucide-react';
 import { useIsDesktop } from '@/hooks/useIsDesktop';
 import {
+  FARE_STORAGE_KEY,
+  type FareId,
+} from '@/lib/fares';
+import {
   FSA_CENTER,
   FSA_LANDMARKS,
   type FsaLandmark,
+  haversineMeters,
 } from '@/lib/fsa-places';
 import { normalizeSearch } from '@/lib/format-transit';
+import {
+  type OccupancyLevel,
+  type OccupancyMap,
+  loadOccupancyFromStorage,
+  saveOccupancyReport,
+} from '@/lib/occupancy';
 import type {
   BusLine,
   BusStop,
@@ -44,14 +57,17 @@ import type {
   StopDetailsResponse,
 } from '@/lib/types';
 import type { MapFlyTarget } from './BusMap';
+import HomeOverview from './HomeOverview';
 import LandmarkChips from './LandmarkChips';
+import LiveTrackingView from './LiveTrackingView';
 import MobileRoutePicker, { type RecentPlace } from './MobileRoutePicker';
 import SearchBar from './SearchBar';
-import FavoritesTab from './tabs/FavoritesTab';
 import LinesTab from './tabs/LinesTab';
 import RoutesTab from './tabs/RoutesTab';
+import SchedulesTab from './tabs/SchedulesTab';
 import StopsTab from './tabs/StopsTab';
 import type { ResolvedTheme } from './ThemeToggle';
+import FareBar from './ui/FareBar';
 
 const BusMap = dynamic(() => import('./BusMap'), {
   ssr: false,
@@ -65,7 +81,9 @@ const BusMap = dynamic(() => import('./BusMap'), {
   ),
 });
 
-type MainTab = 'paradas' | 'linhas' | 'rotas' | 'favoritos';
+type DesktopTab = 'paradas' | 'linhas' | 'horarios' | 'rotas';
+type MobileTab = 'mapa' | 'paradas' | 'linhas' | 'horarios';
+type MobileSubView = null | 'stop-detail' | 'routes' | 'tracking';
 type LineSubTab = 'aovivo' | 'horarios';
 type SheetSnap = 'closed' | 'half' | 'full';
 type PlaceField = 'origin' | 'destination';
@@ -76,20 +94,28 @@ interface SelectedPlace {
   label: string;
 }
 
-const TAB_ITEMS: Array<{ id: MainTab; label: string; icon: typeof MapPin }> = [
+const DESKTOP_TABS: Array<{ id: DesktopTab; label: string; icon: typeof MapPin }> = [
   { id: 'paradas', label: 'Paradas', icon: MapPin },
   { id: 'linhas', label: 'Linhas', icon: Bus },
+  { id: 'horarios', label: 'Horários', icon: Clock },
   { id: 'rotas', label: 'Rotas', icon: RouteIcon },
-  { id: 'favoritos', label: 'Favoritos', icon: Star },
+];
+
+const MOBILE_TABS: Array<{ id: MobileTab; label: string; icon: typeof MapPin }> = [
+  { id: 'mapa', label: 'Mapa', icon: MapIcon },
+  { id: 'paradas', label: 'Paradas', icon: MapPin },
+  { id: 'linhas', label: 'Linhas', icon: Bus },
+  { id: 'horarios', label: 'Horários', icon: Clock },
 ];
 
 const REFRESH_INTERVAL_SEC = 15;
 const FAVORITES_KEY = 'busao_fsa_favorites_v1';
 const RECENT_PLACES_KEY = 'busao_fsa_recent_places_v1';
+const DROPOFF_ALERT_RADIUS_M = 400;
 
 const SHEET_SNAP_PERCENT: Record<SheetSnap, number> = {
   closed: 100,
-  half: 42,
+  half: 34,
   full: 0,
 };
 
@@ -97,12 +123,23 @@ function isWithinFsaRegion(lat: number, lon: number): boolean {
   return lat >= -12.6 && lat <= -11.9 && lon >= -39.3 && lon <= -38.6;
 }
 
+function isValidFareId(raw: unknown): raw is FareId {
+  return raw === 'cartao' || raw === 'estudante' || raw === 'especie';
+}
+
 export default function BusApp() {
   const isDesktop = useIsDesktop();
   const [theme, setTheme] = useState<ResolvedTheme>('light');
-  const [activeTab, setActiveTab] = useState<MainTab>('paradas');
+
+  // Navigation state (unified + responsive)
+  const [desktopTab, setDesktopTab] = useState<DesktopTab>('paradas');
+  const [mobileTab, setMobileTab] = useState<MobileTab>('mapa');
+  const [mobileSubView, setMobileSubView] = useState<MobileSubView>(null);
   const [lineSubTab, setLineSubTab] = useState<LineSubTab>('aovivo');
-  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('closed');
+  const [linesSavedOnly, setLinesSavedOnly] = useState(false);
+
+  // Mobile sheet state (starts at 'half' on Mapa, faithful to prototype)
+  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('half');
   const dragStateRef = useRef<{
     startY: number;
     startTime: number;
@@ -114,16 +151,24 @@ export default function BusApp() {
   const mobileSheetWrapRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const didAutoGpsRef = useRef(false);
-  const tabRefs = useRef<Partial<Record<MainTab, HTMLButtonElement | null>>>({});
+  const userTookCameraRef = useRef(false);
+  const trackingReturnRef = useRef<'stop-detail' | 'routes' | 'linhas' | 'horarios' | 'paradas'>('linhas');
+  const trackingReturnStopRef = useRef<{ stop: BusStop; details: StopDetailsResponse | null } | null>(null);
+  const desktopTabRefs = useRef<Partial<Record<DesktopTab, HTMLButtonElement | null>>>({});
+  const mobileTabRefs = useRef<Partial<Record<MobileTab, HTMLButtonElement | null>>>({});
 
-  const isSheetVisible = isDesktop || sheetSnap !== 'closed';
+  const hideMobileBottomNav = mobileSubView !== null;
+  const isSheetVisible = isDesktop || hideMobileBottomNav || sheetSnap !== 'closed';
 
   useEffect(() => {
     const el = sheetRef.current;
     if (!el) return;
-    if (isDesktop || sheetSnap !== 'closed') el.removeAttribute('inert');
-    else el.setAttribute('inert', '');
-  }, [isDesktop, sheetSnap]);
+    if (isDesktop || hideMobileBottomNav || sheetSnap !== 'closed') {
+      el.removeAttribute('inert');
+    } else {
+      el.setAttribute('inert', '');
+    }
+  }, [isDesktop, hideMobileBottomNav, sheetSnap]);
 
   // Global lines data
   const [allLines, setAllLines] = useState<BusLine[]>([]);
@@ -139,6 +184,10 @@ export default function BusApp() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [countdown, setCountdown] = useState(REFRESH_INTERVAL_SEC);
   const [isRefreshingLive, setIsRefreshingLive] = useState(false);
+
+  // Fare & local occupancy state
+  const [fareId, setFareId] = useState<FareId>('cartao');
+  const [occupancyReports, setOccupancyReports] = useState<OccupancyMap>({});
 
   // Map & Stops state
   const [searchCenter, setSearchCenter] = useState<{ lat: number; lon: number }>({
@@ -163,14 +212,22 @@ export default function BusApp() {
   const [loadingStopDetails, setLoadingStopDetails] = useState(false);
   const [stopDetailsError, setStopDetailsError] = useState<string | null>(null);
 
-  // Selected line state
+  // Selected line state (shared by Linhas, LiveTrackingView, Horários)
   const [selectedLine, setSelectedLine] = useState<BusLine | null>(null);
+  const [scheduleLine, setScheduleLine] = useState<BusLine | null>(null);
   const [lineDetails, setLineDetails] = useState<LineDetailsResponse | null>(null);
   const [loadingLineDetails, setLoadingLineDetails] = useState(false);
   const [lineDetailsError, setLineDetailsError] = useState<string | null>(null);
   const [lineTimetable, setLineTimetable] = useState<LineTimetableResponse | null>(null);
   const [loadingTimetable, setLoadingTimetable] = useState(false);
   const [selectedDayType, setSelectedDayType] = useState<string>('');
+
+  // Live Tracking state
+  const [trackingLine, setTrackingLine] = useState<BusLine | null>(null);
+  const [trackingVehicleNum, setTrackingVehicleNum] = useState<string | null>(null);
+  const [targetStopCod, setTargetStopCod] = useState<number | null>(null);
+  const [dropOffAlertEnabled, setDropOffAlertEnabled] = useState(false);
+  const alertFiredRef = useRef<number | null>(null);
 
   // Route Planner state
   const [originText, setOriginText] = useState('');
@@ -200,7 +257,7 @@ export default function BusApp() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3200);
   }, []);
 
   const triggerFly = useCallback((lat: number, lon: number, zoom = 15.5) => {
@@ -208,14 +265,39 @@ export default function BusApp() {
     setFlyTarget({ lat, lon, zoom, nonce: flyNonceRef.current });
   }, []);
 
-  // Favorites & recent places persistence
+  // Derived flags for route/live context
+  const isRoutesContext = isDesktop ? desktopTab === 'rotas' && !trackingLine : mobileSubView === 'routes';
+  const isTrackingContext = Boolean(trackingLine && (isDesktop || mobileSubView === 'tracking'));
+
+  // Persist fare preference
+  const handleFareChange = useCallback((next: FareId) => {
+    setFareId(next);
+    try {
+      window.localStorage.setItem(FARE_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Local occupancy report handler
+  const handleReportOccupancy = useCallback(
+    (sgl: string, level: OccupancyLevel, vehNum?: string) => {
+      setOccupancyReports((prev) => saveOccupancyReport(prev, sgl, level, vehNum));
+      const label = level === 'livre' ? 'Livre' : level === 'em_pe' ? 'Em pé' : 'Lotado';
+      showToast(`Lotação salva neste aparelho: ${label}`);
+    },
+    [showToast]
+  );
+
+  // Load persisted favorites, recents (with landmark reconciliation), fare & occupancy
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(FAVORITES_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
+      const rawFavs = window.localStorage.getItem(FAVORITES_KEY);
+      if (rawFavs) {
+        const parsed = JSON.parse(rawFavs);
         if (Array.isArray(parsed)) setFavorites(parsed);
       }
+
       const rawRecents = window.localStorage.getItem(RECENT_PLACES_KEY);
       if (rawRecents) {
         const parsedRecents = JSON.parse(rawRecents);
@@ -238,10 +320,83 @@ export default function BusApp() {
           }
         }
       }
+
+      const rawFare = window.localStorage.getItem(FARE_STORAGE_KEY);
+      if (isValidFareId(rawFare)) setFareId(rawFare);
+
+      setOccupancyReports(loadOccupancyFromStorage());
     } catch {
       // ignore
     }
   }, []);
+
+  // Drop-off proximity alert watcher
+  useEffect(() => {
+    if (!dropOffAlertEnabled || !targetStopCod || !lineDetails) {
+      return;
+    }
+    const targetStop = lineDetails.paradas.find((p) => p.cod === targetStopCod);
+    if (!targetStop || typeof navigator === 'undefined' || !navigator.geolocation) {
+      return;
+    }
+
+    alertFiredRef.current = null;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        setUserLocation({ lat: latitude, lon: longitude });
+        const dist = haversineMeters(latitude, longitude, targetStop.lat, targetStop.lon);
+        if (dist <= DROPOFF_ALERT_RADIUS_M && alertFiredRef.current !== targetStopCod) {
+          alertFiredRef.current = targetStopCod;
+          const msg = `Prepare-se para descer: ${targetStop.nome} (${dist} m)`;
+          showToast(msg);
+          try {
+            if ('vibrate' in navigator) navigator.vibrate([200, 100, 200]);
+          } catch {
+            // ignore
+          }
+          try {
+            if (
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              new Notification('Busão FSA — Próxima parada', { body: msg });
+            }
+          } catch {
+            // ignore
+          }
+          setDropOffAlertEnabled(false);
+        }
+      },
+      () => {
+        // Silent watch error
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [dropOffAlertEnabled, targetStopCod, lineDetails, showToast]);
+
+  const handleToggleDropOffAlert = useCallback(() => {
+    setDropOffAlertEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        if (!targetStopCod) {
+          showToast('Toque em uma parada abaixo para definir o alerta');
+          return false;
+        }
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          Notification.requestPermission().catch(() => {});
+        }
+        showToast('Alerta de desembarque ativado (≤ 400 m)');
+      } else {
+        showToast('Alerta de desembarque desativado');
+      }
+      return next;
+    });
+  }, [targetStopCod, showToast]);
 
   const addRecentPlace = useCallback(
     (place: { label: string; subtitle?: string; lat: number; lon: number }) => {
@@ -305,6 +460,22 @@ export default function BusApp() {
     }
   }, []);
 
+  const favoriteStopsList = useMemo(
+    () =>
+      favorites
+        .filter((f): f is Extract<FavoriteItem, { type: 'stop' }> => f.type === 'stop')
+        .map((f) => ({ cod: f.cod, nome: f.nome, lat: f.lat, lon: f.lon })),
+    [favorites]
+  );
+
+  const favoriteLineCodes = useMemo(
+    () =>
+      favorites
+        .filter((f): f is Extract<FavoriteItem, { type: 'line' }> => f.type === 'line')
+        .map((f) => f.cod),
+    [favorites]
+  );
+
   const isStopFavorite = useCallback(
     (cod: number) => favorites.some((f) => f.type === 'stop' && f.cod === cod),
     [favorites]
@@ -352,7 +523,9 @@ export default function BusApp() {
       const res = await fetch('/api/linhas');
       if (!res.ok) throw new Error('Falha ao carregar linhas');
       const data = await res.json();
-      setAllLines(Array.isArray(data.linhas) ? data.linhas : []);
+      const list = Array.isArray(data.linhas) ? (data.linhas as BusLine[]) : [];
+      setAllLines(list);
+      setScheduleLine((prev) => prev ?? list[0] ?? null);
     } catch {
       setLinesError('Não foi possível carregar as linhas agora');
     } finally {
@@ -388,7 +561,7 @@ export default function BusApp() {
     fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 'Centro', 1000);
   }, [fetchAllLines, fetchNearbyStops]);
 
-  // Auto-detect current GPS on initial load (silent fallback to FSA_CENTER if denied/unavailable)
+  // Auto-detect current GPS on initial load (silent fallback to FSA_CENTER)
   useEffect(() => {
     if (didAutoGpsRef.current) return;
     didAutoGpsRef.current = true;
@@ -399,15 +572,17 @@ export default function BusApp() {
         const { latitude, longitude } = pos.coords;
         if (!isWithinFsaRegion(latitude, longitude)) return;
         setUserLocation({ lat: latitude, lon: longitude });
-        triggerFly(latitude, longitude, 15.6);
-        fetchNearbyStops(latitude, longitude, 'Minha localização', 1000);
         setRouteOrigin((prev) =>
           prev ?? { lat: latitude, lon: longitude, label: 'Minha localização' }
         );
         setOriginText((prev) => prev || 'Minha localização');
+        if (!userTookCameraRef.current) {
+          triggerFly(latitude, longitude, 15.6);
+          fetchNearbyStops(latitude, longitude, 'Minha localização', 1000);
+        }
       },
       () => {
-        // Silent fallback: keep FSA_CENTER without nagging toast
+        // Silent fallback
       },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
@@ -452,12 +627,15 @@ export default function BusApp() {
 
   const handleSelectStop = useCallback(
     (stop: BusStop) => {
+      userTookCameraRef.current = true;
+      setTrackingLine(null);
       setSelectedLine(null);
       setLineDetails(null);
       setLineTimetable(null);
       setSelectedRouteId(null);
       setSelectedStop(stop);
-      setActiveTab('paradas');
+      setDesktopTab('paradas');
+      setMobileSubView('stop-detail');
       setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
       setCountdown(REFRESH_INTERVAL_SEC);
       triggerFly(stop.lat, stop.lon, 15.8);
@@ -498,22 +676,11 @@ export default function BusApp() {
     }
   }, []);
 
-  const handleSelectLine = useCallback(async (line: BusLine) => {
-    setSelectedStop(null);
-    setStopDetails(null);
-    setSelectedRouteId(null);
-    setPickMode(null);
-    setSelectedLine(line);
-    setActiveTab('linhas');
-    setLineSubTab('aovivo');
-    setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
+  const fetchLineDetailsFor = useCallback(async (line: BusLine) => {
     setLoadingLineDetails(true);
     setLineDetailsError(null);
     setLineDetails(null);
-    setLineTimetable(null);
-    setSelectedDayType('');
     setCountdown(REFRESH_INTERVAL_SEC);
-
     try {
       const res = await fetch(
         `/api/linhas/${line.cod}/detalhes?sgl=${encodeURIComponent(line.sgl)}`
@@ -522,31 +689,213 @@ export default function BusApp() {
       const data: LineDetailsResponse = await res.json();
       setLineDetails(data);
       setFitNonce((n) => n + 1);
+      return data;
     } catch {
       setLineDetailsError('Não foi possível carregar os dados desta linha');
+      return null;
     } finally {
       setLoadingLineDetails(false);
     }
   }, []);
 
+  const handleSelectLine = useCallback(
+    async (line: BusLine) => {
+      setTrackingLine(null);
+      setSelectedStop(null);
+      setStopDetails(null);
+      setSelectedRouteId(null);
+      setPickMode(null);
+      setSelectedLine(line);
+      setScheduleLine(line);
+      setDesktopTab('linhas');
+      setMobileTab('linhas');
+      setMobileSubView(null);
+      setLineSubTab('aovivo');
+      setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
+      setLineTimetable(null);
+      setSelectedDayType('');
+      await fetchLineDetailsFor(line);
+    },
+    [fetchLineDetailsFor]
+  );
+
+  const handleSelectScheduleLine = useCallback(
+    (line: BusLine) => {
+      setScheduleLine(line);
+      setLineTimetable(null);
+      setSelectedDayType('');
+      fetchTimetable(line.cod);
+    },
+    [fetchTimetable]
+  );
+
+  // Open live tracking for a line & optional vehicle
+  const handleStartTracking = useCallback(
+    async (line: BusLine, vehicleNum?: string) => {
+      if (!trackingLine) {
+        if (isDesktop) {
+          trackingReturnRef.current = selectedStop
+            ? 'stop-detail'
+            : desktopTab === 'rotas'
+              ? 'routes'
+              : desktopTab === 'horarios'
+                ? 'horarios'
+                : desktopTab === 'linhas'
+                  ? 'linhas'
+                  : 'paradas';
+        } else {
+          trackingReturnRef.current =
+            mobileSubView === 'stop-detail'
+              ? 'stop-detail'
+              : mobileSubView === 'routes'
+                ? 'routes'
+                : mobileTab === 'horarios'
+                  ? 'horarios'
+                  : mobileTab === 'linhas'
+                    ? 'linhas'
+                    : 'paradas';
+        }
+        trackingReturnStopRef.current =
+          trackingReturnRef.current === 'stop-detail' && selectedStop
+            ? { stop: selectedStop, details: stopDetails }
+            : null;
+      }
+      setSelectedStop(null);
+      setStopDetails(null);
+      setPickMode(null);
+      setSelectedLine(line);
+      setScheduleLine(line);
+      setTrackingLine(line);
+      setTrackingVehicleNum(vehicleNum ?? null);
+      setTargetStopCod(null);
+      setDropOffAlertEnabled(false);
+      setMobileSubView('tracking');
+      setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
+      const sameLineLoaded = lineDetails && lineDetails.cod === line.cod;
+      if (!sameLineLoaded) {
+        const data = await fetchLineDetailsFor(line);
+        if (data && vehicleNum) {
+          const v = data.veiculos.find((item) => item.numVeicGestor === vehicleNum);
+          if (v) triggerFly(v.lat, v.lon, 16);
+        }
+      } else if (vehicleNum) {
+        const v = lineDetails.veiculos.find((item) => item.numVeicGestor === vehicleNum);
+        if (v) triggerFly(v.lat, v.lon, 16);
+      }
+    },
+    [
+      trackingLine,
+      isDesktop,
+      selectedStop,
+      stopDetails,
+      desktopTab,
+      mobileSubView,
+      mobileTab,
+      fetchLineDetailsFor,
+      lineDetails,
+      triggerFly,
+    ]
+  );
+
+  const resolveLine = useCallback(
+    (codLinha: number | null, sgl: string): BusLine | null => {
+      const match =
+        (codLinha ? allLines.find((l) => l.cod === codLinha) : undefined) ??
+        allLines.find(
+          (l) =>
+            l.sgl.trim().toUpperCase().replace(/^0+/, '') ===
+            sgl.trim().toUpperCase().replace(/^0+/, '')
+        );
+      if (match) return match;
+      if (codLinha) return { cod: codLinha, sgl, nom: `Linha ${sgl}` };
+      return null;
+    },
+    [allLines]
+  );
+
+  const openLineByCodeOrSigla = useCallback(
+    (codLinha: number | null, sgl: string) => {
+      const found = resolveLine(codLinha, sgl);
+      if (found) handleSelectLine(found);
+      else showToast(`Linha ${sgl} não encontrada na lista`);
+    },
+    [handleSelectLine, resolveLine, showToast]
+  );
+
+  const openTrackingByCodeOrSigla = useCallback(
+    (codLinha: number | null, sgl: string, vehicleNum?: string) => {
+      const found = resolveLine(codLinha, sgl);
+      if (found) handleStartTracking(found, vehicleNum);
+      else showToast(`Linha ${sgl} não encontrada para acompanhamento`);
+    },
+    [handleStartTracking, resolveLine, showToast]
+  );
+
+  const openSchedulesForLine = useCallback(
+    (line: BusLine) => {
+      setTrackingLine(null);
+      setScheduleLine(line);
+      setDesktopTab('horarios');
+      setMobileTab('horarios');
+      setMobileSubView(null);
+      setSheetSnap((prev) => (prev === 'closed' ? 'full' : prev));
+      setLineTimetable(null);
+      setSelectedDayType('');
+      fetchTimetable(line.cod);
+    },
+    [fetchTimetable]
+  );
+
+  const openSchedulesByCodeOrSigla = useCallback(
+    (codLinha: number | null, sgl: string) => {
+      const found = resolveLine(codLinha, sgl);
+      if (found) openSchedulesForLine(found);
+      else showToast(`Horários da linha ${sgl} não encontrados`);
+    },
+    [openSchedulesForLine, resolveLine, showToast]
+  );
+
+  // Lazy-fetch timetable when viewing Horários tab or line horarios subtab
   useEffect(() => {
-    if (selectedLine && lineSubTab === 'horarios' && !lineTimetable && !loadingTimetable) {
-      fetchTimetable(selectedLine.cod);
+    const activeScheduleLine =
+      (isDesktop ? desktopTab === 'horarios' : mobileTab === 'horarios' && !mobileSubView)
+        ? scheduleLine
+        : selectedLine && lineSubTab === 'horarios'
+          ? selectedLine
+          : null;
+    if (
+      activeScheduleLine &&
+      (!lineTimetable || lineTimetable.cod !== activeScheduleLine.cod) &&
+      !loadingTimetable
+    ) {
+      fetchTimetable(activeScheduleLine.cod);
     }
-  }, [selectedLine, lineSubTab, lineTimetable, loadingTimetable, fetchTimetable]);
+  }, [
+    isDesktop,
+    desktopTab,
+    mobileTab,
+    mobileSubView,
+    scheduleLine,
+    selectedLine,
+    lineSubTab,
+    lineTimetable,
+    loadingTimetable,
+    fetchTimetable,
+  ]);
 
   const refreshLineVehicles = useCallback(async () => {
-    if (!selectedLine) return;
+    const target = trackingLine ?? selectedLine;
+    if (!target) return;
     setIsRefreshingLive(true);
     try {
       const itCsv = lineDetails?.codItinerarios?.join(',') ?? '';
-      const params = new URLSearchParams({ sgl: selectedLine.sgl });
+      const params = new URLSearchParams({ sgl: target.sgl });
       if (itCsv) params.set('itinerarios', itCsv);
-      const res = await fetch(`/api/linhas/${selectedLine.cod}/veiculos?${params.toString()}`);
+      const res = await fetch(`/api/linhas/${target.cod}/veiculos?${params.toString()}`);
       if (!res.ok) return;
       const data: LineVehiclesResponse = await res.json();
       setLineDetails((prev) =>
-        prev && prev.cod === selectedLine.cod
+        prev && prev.cod === target.cod
           ? {
               ...prev,
               veiculos: data.veiculos,
@@ -559,15 +908,16 @@ export default function BusApp() {
     } finally {
       setIsRefreshingLive(false);
     }
-  }, [selectedLine, lineDetails?.codItinerarios]);
+  }, [trackingLine, selectedLine, lineDetails?.codItinerarios]);
 
   const handleManualRefresh = useCallback(() => {
     setCountdown(REFRESH_INTERVAL_SEC);
     if (selectedStop) fetchStopDetails(selectedStop.cod, accessibleOnly, true);
-    else if (selectedLine) refreshLineVehicles();
+    else if (trackingLine || selectedLine) refreshLineVehicles();
     else fetchNearbyStops(searchCenter.lat, searchCenter.lon, searchOriginLabel, 1000);
   }, [
     selectedStop,
+    trackingLine,
     selectedLine,
     accessibleOnly,
     searchCenter,
@@ -577,14 +927,19 @@ export default function BusApp() {
     fetchNearbyStops,
   ]);
 
-  const hasLiveTarget = Boolean((selectedStop || selectedLine) && activeTab !== 'rotas');
+  const isSchedulesContext = isDesktop
+    ? desktopTab === 'horarios' && !trackingLine
+    : mobileTab === 'horarios' && !mobileSubView && !trackingLine;
+  const hasLiveTarget = Boolean(
+    (selectedStop || selectedLine || trackingLine) && !isRoutesContext && !isSchedulesContext
+  );
   useEffect(() => {
     if (!autoRefresh || !hasLiveTarget) return;
     const id = window.setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
           if (selectedStop) fetchStopDetails(selectedStop.cod, accessibleOnly, true);
-          else if (selectedLine) refreshLineVehicles();
+          else if (trackingLine || selectedLine) refreshLineVehicles();
           return REFRESH_INTERVAL_SEC;
         }
         return prev - 1;
@@ -595,13 +950,14 @@ export default function BusApp() {
     autoRefresh,
     hasLiveTarget,
     selectedStop,
+    trackingLine,
     selectedLine,
     accessibleOnly,
     fetchStopDetails,
     refreshLineVehicles,
   ]);
 
-  // Debounced geocoding suggestions (works for both desktop inline inputs and mobile full-screen picker)
+  // Debounced geocoding suggestions (desktop inline + mobile full-screen picker)
   const effectivePlaceField = mobileRoutePickerOpen ? mobilePickerField : activePlaceField;
   const activeQueryText = effectivePlaceField === 'origin' ? originText : destText;
   useEffect(() => {
@@ -629,7 +985,7 @@ export default function BusApp() {
     };
   }, [effectivePlaceField, activeQueryText, mobileRoutePickerOpen]);
 
-  // Debounced geocoding for unified top SearchBar (so any address offers "Ir")
+  // Debounced geocoding for unified top SearchBar
   useEffect(() => {
     const q = searchQuery.trim();
     if (q.length < 3) {
@@ -655,13 +1011,16 @@ export default function BusApp() {
 
   const handlePlanRoute = useCallback(
     async (origin: SelectedPlace, dest: SelectedPlace, customDepartAt = departAt) => {
+      userTookCameraRef.current = true;
       setPlanningRoute(true);
       setRouteError(null);
+      setTrackingLine(null);
       setSelectedLine(null);
       setLineDetails(null);
       setSelectedStop(null);
       setStopDetails(null);
-      setActiveTab('rotas');
+      setDesktopTab('rotas');
+      setMobileSubView('routes');
       setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev));
       try {
         const params = new URLSearchParams({
@@ -678,8 +1037,10 @@ export default function BusApp() {
         const data = (await res.json()) as RoutePlanResponse;
         setPlannedRoutes(data.routes);
         if (data.routes.length > 0) {
+          setFlyTarget(null);
           setSelectedRouteId(data.routes[0].id);
           setFitNonce((n) => n + 1);
+          window.requestAnimationFrame(() => setFitNonce((n) => n + 1));
         } else {
           setSelectedRouteId(null);
           setRouteError('Não encontramos ônibus direto nem com 1 baldeação entre esses pontos');
@@ -694,7 +1055,7 @@ export default function BusApp() {
   );
 
   useEffect(() => {
-    if (routeOrigin && routeDest && activeTab === 'rotas') {
+    if (routeOrigin && routeDest && isRoutesContext) {
       handlePlanRoute(routeOrigin, routeDest, departAt);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -733,13 +1094,16 @@ export default function BusApp() {
       (pos) => {
         const { latitude, longitude } = pos.coords;
         setUserLocation({ lat: latitude, lon: longitude });
+        setTrackingLine(null);
         setSelectedLine(null);
         setLineDetails(null);
         setSelectedStop(null);
         setStopDetails(null);
         setActiveLandmarkId(null);
         clearPlannedRoute();
-        setActiveTab('paradas');
+        setDesktopTab('paradas');
+        setMobileTab('mapa');
+        setMobileSubView(null);
         triggerFly(latitude, longitude, 15.8);
         fetchNearbyStops(latitude, longitude, 'Minha localização', 1000);
         setLocatingGps(false);
@@ -755,28 +1119,37 @@ export default function BusApp() {
 
   const handleSelectLandmark = useCallback(
     (lm: FsaLandmark) => {
+      userTookCameraRef.current = true;
+      setTrackingLine(null);
       setSelectedLine(null);
       setLineDetails(null);
       setSelectedStop(null);
       setStopDetails(null);
       setActiveLandmarkId(lm.id);
       clearPlannedRoute();
-      setActiveTab('paradas');
+      setDesktopTab('paradas');
+      setMobileSubView(null);
       triggerFly(lm.lat, lm.lon, lm.zoom ?? 15.5);
       fetchNearbyStops(lm.lat, lm.lon, lm.label, 1000);
-      if (!isDesktop) setSheetSnap('half');
+      if (!isDesktop) {
+        setMobileTab('mapa');
+        setSheetSnap('half');
+      }
     },
     [clearPlannedRoute, fetchNearbyStops, isDesktop, triggerFly]
   );
 
   const handleResetHome = useCallback(() => {
+    setTrackingLine(null);
     setSelectedLine(null);
     setLineDetails(null);
     setSelectedStop(null);
     setStopDetails(null);
     setActiveLandmarkId(null);
     clearPlannedRoute();
-    setActiveTab('paradas');
+    setDesktopTab('paradas');
+    setMobileTab('mapa');
+    setMobileSubView(null);
     triggerFly(FSA_CENTER[0], FSA_CENTER[1], 13.5);
     fetchNearbyStops(FSA_CENTER[0], FSA_CENTER[1], 'Centro', 1000);
   }, [clearPlannedRoute, fetchNearbyStops, triggerFly]);
@@ -793,17 +1166,46 @@ export default function BusApp() {
           setDestText(label);
         }
         setPickMode(null);
+        setDesktopTab('rotas');
+        setMobileSubView('routes');
         setSheetSnap('half');
         return;
       }
-      if (selectedLine || activeTab === 'rotas') return;
+      if (selectedLine || trackingLine || isRoutesContext) return;
       setSelectedStop(null);
       setStopDetails(null);
       setActiveLandmarkId(null);
-      setActiveTab('paradas');
+      setDesktopTab('paradas');
+      setMobileSubView(null);
       fetchNearbyStops(lat, lon, 'Ponto no mapa', 1000);
     },
-    [pickMode, selectedLine, activeTab, fetchNearbyStops]
+    [pickMode, selectedLine, trackingLine, isRoutesContext, fetchNearbyStops]
+  );
+
+  const routeToPlace = useCallback(
+    (place: { label: string; lat: number; lon: number }) => {
+      setTrackingLine(null);
+      setDestText(place.label);
+      setRouteDest({ lat: place.lat, lon: place.lon, label: place.label });
+      if (!routeOrigin && userLocation) {
+        setOriginText('Minha localização');
+        setRouteOrigin({
+          lat: userLocation.lat,
+          lon: userLocation.lon,
+          label: 'Minha localização',
+        });
+      }
+      if (!isDesktop && !routeOrigin && !userLocation) {
+        setMobilePickerInitialField('origin');
+        setMobilePickerField('origin');
+        setMobileRoutePickerOpen(true);
+      } else {
+        setDesktopTab('rotas');
+        setMobileSubView('routes');
+        setSheetSnap('half');
+      }
+    },
+    [isDesktop, routeOrigin, userLocation]
   );
 
   const filteredLines = useMemo(() => {
@@ -827,29 +1229,14 @@ export default function BusApp() {
     return hasFlags ? list.filter((v) => v.acessivel) : list;
   }, [lineDetails?.veiculos, accessibleOnly]);
 
-  const activePlannedRoute =
-    activeTab === 'rotas'
-      ? plannedRoutes.find((r) => r.id === selectedRouteId) ?? null
-      : null;
+  const activePlannedRoute = isRoutesContext
+    ? plannedRoutes.find((r) => r.id === selectedRouteId) ?? null
+    : null;
 
-  const mapStops = selectedLine && lineDetails ? lineDetails.paradas : nearbyStops;
+  const activeLineObj = trackingLine ?? selectedLine;
+  const mapStops = activeLineObj && lineDetails ? lineDetails.paradas : nearbyStops;
 
-  const openLineByCodeOrSigla = useCallback(
-    (codLinha: number | null, sgl: string) => {
-      const match =
-        (codLinha ? allLines.find((l) => l.cod === codLinha) : undefined) ??
-        allLines.find(
-          (l) =>
-            l.sgl.trim().toUpperCase().replace(/^0+/, '') ===
-            sgl.trim().toUpperCase().replace(/^0+/, '')
-        );
-      if (match) handleSelectLine(match);
-      else if (codLinha) handleSelectLine({ cod: codLinha, sgl, nom: `Linha ${sgl}` });
-      else showToast(`Linha ${sgl} não encontrada na lista`);
-    },
-    [allLines, handleSelectLine, showToast]
-  );
-
+  // Sheet drag gestures (GPU translate3d, zero reflow)
   const cycleSheet = () => {
     setSheetSnap((prev) => (prev === 'closed' ? 'half' : prev === 'half' ? 'full' : 'closed'));
   };
@@ -893,7 +1280,7 @@ export default function BusApp() {
     const endY = e.clientY || drag.lastY;
     const deltaY = endY - drag.startY;
     const elapsedMs = Math.max(16, performance.now() - drag.startTime);
-    const velocity = deltaY / elapsedMs; // px/ms
+    const velocity = deltaY / elapsedMs;
 
     wrap.style.transition = '';
     wrap.style.transform = '';
@@ -902,90 +1289,182 @@ export default function BusApp() {
       cycleSheet();
       return;
     }
-
     if (velocity < -0.45) {
       setSheetSnap('full');
       return;
     }
-    if (velocity > 0.45) {
+    if (velocity > 0.45 && !hideMobileBottomNav) {
       setSheetSnap('closed');
       return;
     }
 
-    const finalRatio = Math.max(
-      0,
-      Math.min(1, (drag.basePx + deltaY) / drag.sheetHeight)
-    );
+    const finalRatio = Math.max(0, Math.min(1, (drag.basePx + deltaY) / drag.sheetHeight));
     if (finalRatio < 0.22) setSheetSnap('full');
-    else if (finalRatio < 0.72) setSheetSnap('half');
+    else if (finalRatio < 0.72 || hideMobileBottomNav) setSheetSnap('half');
     else setSheetSnap('closed');
   };
 
-  const handleTabClick = (id: MainTab) => {
-    if (id === 'rotas' && !routeOrigin && userLocation) {
-      setRouteOrigin({
-        lat: userLocation.lat,
-        lon: userLocation.lon,
-        label: 'Minha localização',
-      });
-      setOriginText('Minha localização');
-    }
-    if (isDesktop) {
-      setActiveTab(id);
-      return;
-    }
-    if (id === 'rotas' && sheetSnap === 'closed' && plannedRoutes.length === 0) {
-      openMobileRoutePicker();
-      return;
-    }
-    if (sheetSnap === 'closed') {
-      setActiveTab(id);
-      setSheetSnap('half');
-    } else if (activeTab === id) {
-      setSheetSnap('closed');
-    } else {
-      setActiveTab(id);
-    }
-  };
-
-  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    let nextIdx = idx;
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TAB_ITEMS.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TAB_ITEMS.length) % TAB_ITEMS.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = TAB_ITEMS.length - 1;
-    else return;
-    e.preventDefault();
-    const target = TAB_ITEMS[nextIdx];
-    handleTabClick(target.id);
-    tabRefs.current[target.id]?.focus();
-  };
-
-  const mobileSheetTransform = `translate3d(0, ${SHEET_SNAP_PERCENT[sheetSnap]}%, 0)`;
-
-  const routeToPlace = useCallback(
-    (place: { label: string; lat: number; lon: number }) => {
-      setDestText(place.label);
-      setRouteDest({ lat: place.lat, lon: place.lon, label: place.label });
+  // Desktop tab handlers
+  const handleDesktopTabClick = (id: DesktopTab) => {
+    setTrackingLine(null);
+    if (id === 'rotas') {
       if (!routeOrigin && userLocation) {
-        setOriginText('Minha localização');
         setRouteOrigin({
           lat: userLocation.lat,
           lon: userLocation.lon,
           label: 'Minha localização',
         });
+        setOriginText('Minha localização');
       }
-      if (!isDesktop && !routeOrigin && !userLocation) {
-        setMobilePickerInitialField('origin');
-        setMobilePickerField('origin');
-        setMobileRoutePickerOpen(true);
+      setSelectedLine(null);
+      setLineDetails(null);
+      setMobileSubView('routes');
+    } else if (id === 'paradas') {
+      setMobileTab('paradas');
+      setMobileSubView(null);
+    } else if (id === 'linhas') {
+      setMobileTab('linhas');
+      setMobileSubView(null);
+    } else if (id === 'horarios') {
+      setSelectedLine(null);
+      setLineDetails(null);
+      setMobileTab('horarios');
+      setMobileSubView(null);
+    }
+    setDesktopTab(id);
+  };
+
+  const handleDesktopTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx = idx;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % DESKTOP_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + DESKTOP_TABS.length) % DESKTOP_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = DESKTOP_TABS.length - 1;
+    else return;
+    e.preventDefault();
+    const target = DESKTOP_TABS[nextIdx];
+    handleDesktopTabClick(target.id);
+    desktopTabRefs.current[target.id]?.focus();
+  };
+
+  // Mobile tab handlers
+  const handleMobileTabClick = (id: MobileTab) => {
+    setMobileSubView(null);
+    setTrackingLine(null);
+    if (id === 'mapa') {
+      setDesktopTab('paradas');
+      if (mobileTab === 'mapa') {
+        setSheetSnap((prev) => (prev === 'closed' ? 'half' : 'closed'));
       } else {
-        setActiveTab('rotas');
+        setMobileTab('mapa');
         setSheetSnap('half');
       }
-    },
-    [isDesktop, routeOrigin, userLocation]
-  );
+      return;
+    }
+    if (id === 'paradas') setDesktopTab('paradas');
+    else if (id === 'linhas') setDesktopTab('linhas');
+    else if (id === 'horarios') {
+      setSelectedLine(null);
+      setLineDetails(null);
+      setDesktopTab('horarios');
+    }
+    setMobileTab(id);
+    setSheetSnap(id === 'horarios' || id === 'linhas' ? 'full' : 'half');
+  };
+
+  const handleMobileTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx = idx;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % MOBILE_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + MOBILE_TABS.length) % MOBILE_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = MOBILE_TABS.length - 1;
+    else return;
+    e.preventDefault();
+    const target = MOBILE_TABS[nextIdx];
+    handleMobileTabClick(target.id);
+    mobileTabRefs.current[target.id]?.focus();
+  };
+
+  const restoreFromTracking = useCallback(() => {
+    const dest = trackingReturnRef.current;
+    setTrackingLine(null);
+    setDropOffAlertEnabled(false);
+
+    if (dest === 'stop-detail') {
+      const saved = trackingReturnStopRef.current;
+      trackingReturnStopRef.current = null;
+      if (saved) {
+        setSelectedLine(null);
+        setLineDetails(null);
+        setSelectedStop(saved.stop);
+        setStopDetails(saved.details);
+        setDesktopTab('paradas');
+        setMobileSubView('stop-detail');
+        if (!isDesktop) setSheetSnap('half');
+        return;
+      }
+      setDesktopTab('paradas');
+      setMobileTab('paradas');
+      setMobileSubView(null);
+      if (!isDesktop) setSheetSnap('half');
+      return;
+    }
+
+    trackingReturnStopRef.current = null;
+    if (dest === 'routes') {
+      setDesktopTab('rotas');
+      setMobileSubView('routes');
+      if (!isDesktop) setSheetSnap('half');
+    } else if (dest === 'horarios') {
+      setDesktopTab('horarios');
+      setMobileTab('horarios');
+      setMobileSubView(null);
+      if (!isDesktop) setSheetSnap('full');
+    } else if (dest === 'linhas') {
+      setDesktopTab('linhas');
+      setMobileTab('linhas');
+      setMobileSubView(null);
+      if (!isDesktop) setSheetSnap('full');
+    } else {
+      setDesktopTab('paradas');
+      setMobileTab('paradas');
+      setMobileSubView(null);
+      if (!isDesktop) setSheetSnap('half');
+    }
+  }, [isDesktop]);
+
+  const handleExitMobileSubView = useCallback(() => {
+    if (mobileSubView === 'tracking') {
+      restoreFromTracking();
+      return;
+    }
+    if (mobileSubView === 'stop-detail') {
+      setSelectedStop(null);
+      setStopDetails(null);
+    }
+    setMobileSubView(null);
+    setSheetSnap('half');
+  }, [mobileSubView, restoreFromTracking]);
+
+  useEffect(() => {
+    if (isDesktop || !hideMobileBottomNav) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleExitMobileSubView();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isDesktop, hideMobileBottomNav, handleExitMobileSubView]);
+
+  const mobileSheetTransform = `translate3d(0, ${
+    hideMobileBottomNav && sheetSnap === 'closed' ? SHEET_SNAP_PERCENT.half : SHEET_SNAP_PERCENT[sheetSnap]
+  }%, 0)`;
+
+  const activeRouteSummary =
+    plannedRoutes.length > 0 && originText && destText
+      ? `${originText} → ${destText}`
+      : null;
 
   const searchBarProps = {
     query: searchQuery,
@@ -1009,196 +1488,276 @@ export default function BusApp() {
     onThemeChange: setTheme,
   };
 
-  const tabContent = (
-    <div
-      className={`min-h-0 flex-1 overflow-y-auto overscroll-contain custom-scroll ${
-        !isDesktop && sheetSnap === 'half' ? 'pb-[calc(32dvh+1.5rem)]' : 'pb-6'
-      }`}
-    >
-      <div role="tabpanel" aria-labelledby="tab-paradas" hidden={activeTab !== 'paradas'}>
-        {activeTab === 'paradas' && (
-          <StopsTab
-            selectedStop={selectedStop}
-            stopDetails={stopDetails}
-            loadingStopDetails={loadingStopDetails}
-            stopDetailsError={stopDetailsError}
-            nearbyStops={nearbyStops}
-            loadingStops={loadingStops}
-            stopsError={stopsError}
-            searchOriginLabel={searchOriginLabel}
-            accessibleOnly={accessibleOnly}
-            isStopFavorite={isStopFavorite}
-            onToggleStopFavorite={toggleStopFavorite}
-            onBackToNearby={() => {
-              setSelectedStop(null);
-              setStopDetails(null);
-            }}
-            onSelectStop={handleSelectStop}
-            onOpenLine={openLineByCodeOrSigla}
-            onGoToRoutes={() => {
-              if (!isDesktop) {
-                openMobileRoutePicker();
-              } else {
-                if (!routeOrigin && userLocation) {
-                  setRouteOrigin({
-                    lat: userLocation.lat,
-                    lon: userLocation.lon,
-                    label: 'Minha localização',
-                  });
-                  setOriginText('Minha localização');
-                }
-                setActiveTab('rotas');
-              }
-            }}
-            onRetryStops={() =>
-              fetchNearbyStops(searchCenter.lat, searchCenter.lon, searchOriginLabel, 1000)
-            }
-            onRetryStopDetails={() =>
-              selectedStop && fetchStopDetails(selectedStop.cod, accessibleOnly, false)
-            }
-          />
-        )}
-      </div>
-
-      <div role="tabpanel" aria-labelledby="tab-linhas" hidden={activeTab !== 'linhas'}>
-        {activeTab === 'linhas' && (
-          <LinesTab
-            allLines={allLines}
-            globalSearchQuery={searchQuery}
-            onClearGlobalSearch={() => setSearchQuery('')}
-            loadingLines={loadingLines}
-            linesError={linesError}
-            selectedLine={selectedLine}
-            lineSubTab={lineSubTab}
-            onLineSubTabChange={setLineSubTab}
-            lineDetails={lineDetails}
-            loadingLineDetails={loadingLineDetails}
-            lineDetailsError={lineDetailsError}
-            visibleVehicles={visibleVehicles}
-            lineTimetable={lineTimetable}
-            loadingTimetable={loadingTimetable}
-            selectedDayType={selectedDayType}
-            onSelectDayType={setSelectedDayType}
-            isLineFavorite={isLineFavorite}
-            onToggleLineFavorite={toggleLineFavorite}
-            onSelectLine={handleSelectLine}
-            onBackToList={() => {
-              setSelectedLine(null);
-              setLineDetails(null);
-              setLineTimetable(null);
-            }}
-            onSelectStop={handleSelectStop}
-            onFocusVehicle={(lat, lon) => triggerFly(lat, lon, 16)}
-            onRetryLines={fetchAllLines}
-            onRetryLineDetails={() => selectedLine && handleSelectLine(selectedLine)}
-          />
-        )}
-      </div>
-
-      <div role="tabpanel" aria-labelledby="tab-rotas" hidden={activeTab !== 'rotas'}>
-        {activeTab === 'rotas' && (
-          <RoutesTab
-            isDesktop={isDesktop}
-            onOpenMobilePicker={(field) => openMobileRoutePicker(field)}
-            originText={originText}
-            destText={destText}
-            onOriginTextChange={(v) => {
-              setOriginText(v);
-              setRouteOrigin(null);
-            }}
-            onDestTextChange={(v) => {
-              setDestText(v);
-              setRouteDest(null);
-            }}
-            onClearOrigin={() => {
-              setOriginText('');
-              setRouteOrigin(null);
-            }}
-            onClearDest={() => {
-              setDestText('');
-              setRouteDest(null);
-            }}
-            activePlaceField={activePlaceField}
-            onActivePlaceFieldChange={setActivePlaceField}
-            placeSuggestions={placeSuggestions}
-            loadingSuggestions={loadingSuggestions}
-            onPickSuggestion={(field, place) => {
-              const picked: SelectedPlace = {
-                lat: place.lat,
-                lon: place.lon,
-                label: place.label,
-              };
-              addRecentPlace(place);
-              if (field === 'origin') {
-                setOriginText(place.label);
-                setRouteOrigin(picked);
-              } else {
-                setDestText(place.label);
-                setRouteDest(picked);
-              }
-              setActivePlaceField(null);
-            }}
-            onUseGpsForOrigin={handleUseGpsForOrigin}
-            onStartPickOnMap={(field) => {
-              setPickMode(field);
-              setSheetSnap('closed');
-            }}
-            onSwapEndpoints={() => {
-              const tmpText = originText;
-              const tmpPlace = routeOrigin;
-              setOriginText(destText);
-              setRouteOrigin(routeDest);
-              setDestText(tmpText);
-              setRouteDest(tmpPlace);
-            }}
-            onSelectPreset={(o, d) => {
-              setOriginText(o.label);
-              setDestText(d.label);
-              setRouteOrigin(o);
-              setRouteDest(d);
-            }}
-            planningRoute={planningRoute}
-            routeError={routeError}
-            plannedRoutes={plannedRoutes}
-            selectedRouteId={selectedRouteId}
-            onSelectRoute={(id) => {
-              setSelectedRouteId(id);
-              setFitNonce((n) => n + 1);
-            }}
-            onClearAll={clearAllRoutes}
-            onRetryRoute={() => routeOrigin && routeDest && handlePlanRoute(routeOrigin, routeDest, departAt)}
-            onOpenLine={openLineByCodeOrSigla}
-            departAt={departAt}
-            onDepartAtChange={setDepartAt}
-            onInspectStop={(s) =>
-              handleSelectStop({
-                cod: s.cod,
-                siu: '',
-                nome: s.nome,
-                lat: s.lat,
-                lon: s.lon,
-              })
-            }
-          />
-        )}
-      </div>
-
-      <div role="tabpanel" aria-labelledby="tab-favoritos" hidden={activeTab !== 'favoritos'}>
-        {activeTab === 'favoritos' && (
-          <FavoritesTab
-            favorites={favorites}
-            onSelectStop={handleSelectStop}
-            onSelectLine={handleSelectLine}
-            onRemoveFavorite={(fav) =>
-              persistFavorites(
-                favorites.filter((f) => !(f.type === fav.type && f.cod === fav.cod))
-              )
-            }
-          />
-        )}
-      </div>
-    </div>
+  // Shared panel renderers
+  const stopsPanel = (
+    <StopsTab
+      selectedStop={selectedStop}
+      stopDetails={stopDetails}
+      loadingStopDetails={loadingStopDetails}
+      stopDetailsError={stopDetailsError}
+      nearbyStops={nearbyStops}
+      loadingStops={loadingStops}
+      stopsError={stopsError}
+      searchOriginLabel={searchOriginLabel}
+      accessibleOnly={accessibleOnly}
+      isStopFavorite={isStopFavorite}
+      onToggleStopFavorite={toggleStopFavorite}
+      onBackToNearby={() => {
+        setSelectedStop(null);
+        setStopDetails(null);
+        if (!isDesktop) setMobileSubView(null);
+      }}
+      onSelectStop={handleSelectStop}
+      onOpenLine={openLineByCodeOrSigla}
+      onTrackLine={openTrackingByCodeOrSigla}
+      onRouteToStop={(stop) => routeToPlace({ label: stop.nome, lat: stop.lat, lon: stop.lon })}
+      onToggleAccessible={() => {
+        setAccessibleOnly((prev) => {
+          const next = !prev;
+          showToast(next ? 'Filtro de acessibilidade ativado' : 'Mostrando todos os veículos');
+          return next;
+        });
+      }}
+      showAccessibleToggle={!isDesktop}
+      occupancyReports={occupancyReports}
+      showGoToRoutesCta={false}
+      onGoToRoutes={() => {
+        if (!isDesktop) openMobileRoutePicker();
+        else {
+          if (!routeOrigin && userLocation) {
+            setRouteOrigin({
+              lat: userLocation.lat,
+              lon: userLocation.lon,
+              label: 'Minha localização',
+            });
+            setOriginText('Minha localização');
+          }
+          setDesktopTab('rotas');
+        }
+      }}
+      onRetryStops={() =>
+        fetchNearbyStops(searchCenter.lat, searchCenter.lon, searchOriginLabel, 1000)
+      }
+      onRetryStopDetails={() =>
+        selectedStop && fetchStopDetails(selectedStop.cod, accessibleOnly, false)
+      }
+    />
   );
+
+  const linesPanel = (
+    <LinesTab
+      allLines={allLines}
+      globalSearchQuery={searchQuery}
+      onClearGlobalSearch={() => setSearchQuery('')}
+      loadingLines={loadingLines}
+      linesError={linesError}
+      selectedLine={selectedLine}
+      lineSubTab={lineSubTab}
+      onLineSubTabChange={setLineSubTab}
+      lineDetails={lineDetails}
+      loadingLineDetails={loadingLineDetails}
+      lineDetailsError={lineDetailsError}
+      visibleVehicles={visibleVehicles}
+      lineTimetable={lineTimetable}
+      loadingTimetable={loadingTimetable}
+      selectedDayType={selectedDayType}
+      onSelectDayType={setSelectedDayType}
+      isLineFavorite={isLineFavorite}
+      onToggleLineFavorite={toggleLineFavorite}
+      onSelectLine={handleSelectLine}
+      onBackToList={() => {
+        setSelectedLine(null);
+        setLineDetails(null);
+        setLineTimetable(null);
+      }}
+      onSelectStop={handleSelectStop}
+      onFocusVehicle={(lat, lon) => triggerFly(lat, lon, 16)}
+      onRetryLines={fetchAllLines}
+      onRetryLineDetails={() => selectedLine && handleSelectLine(selectedLine)}
+      savedOnly={linesSavedOnly}
+      onSavedOnlyChange={setLinesSavedOnly}
+      favoriteStops={favoriteStopsList}
+      onTrackLine={handleStartTracking}
+      occupancyReports={occupancyReports}
+    />
+  );
+
+  const schedulesPanel = (
+    <SchedulesTab
+      allLines={allLines}
+      loadingLines={loadingLines}
+      favoriteLineCodes={favoriteLineCodes}
+      selectedLine={scheduleLine}
+      onSelectLine={handleSelectScheduleLine}
+      lineTimetable={
+        lineTimetable && scheduleLine && lineTimetable.cod === scheduleLine.cod
+          ? lineTimetable
+          : null
+      }
+      loadingTimetable={loadingTimetable}
+      selectedDayType={selectedDayType}
+      onSelectDayType={setSelectedDayType}
+      fareId={fareId}
+      onFareChange={handleFareChange}
+      onTrackLine={(line) => handleStartTracking(line)}
+    />
+  );
+
+  const routesPanel = (
+    <RoutesTab
+      isDesktop={isDesktop}
+      onOpenMobilePicker={(field) => openMobileRoutePicker(field)}
+      onBack={!isDesktop ? handleExitMobileSubView : undefined}
+      originText={originText}
+      destText={destText}
+      onOriginTextChange={(v) => {
+        setOriginText(v);
+        setRouteOrigin(null);
+      }}
+      onDestTextChange={(v) => {
+        setDestText(v);
+        setRouteDest(null);
+      }}
+      onClearOrigin={() => {
+        setOriginText('');
+        setRouteOrigin(null);
+      }}
+      onClearDest={() => {
+        setDestText('');
+        setRouteDest(null);
+      }}
+      activePlaceField={activePlaceField}
+      onActivePlaceFieldChange={setActivePlaceField}
+      placeSuggestions={placeSuggestions}
+      loadingSuggestions={loadingSuggestions}
+      onPickSuggestion={(field, place) => {
+        const picked: SelectedPlace = {
+          lat: place.lat,
+          lon: place.lon,
+          label: place.label,
+        };
+        addRecentPlace(place);
+        if (field === 'origin') {
+          setOriginText(place.label);
+          setRouteOrigin(picked);
+        } else {
+          setDestText(place.label);
+          setRouteDest(picked);
+        }
+        setActivePlaceField(null);
+      }}
+      onUseGpsForOrigin={handleUseGpsForOrigin}
+      onStartPickOnMap={(field) => {
+        setPickMode(field);
+        setSheetSnap('closed');
+      }}
+      onSwapEndpoints={() => {
+        const tmpText = originText;
+        const tmpPlace = routeOrigin;
+        setOriginText(destText);
+        setRouteOrigin(routeDest);
+        setDestText(tmpText);
+        setRouteDest(tmpPlace);
+      }}
+      onSelectPreset={(o, d) => {
+        setOriginText(o.label);
+        setDestText(d.label);
+        setRouteOrigin(o);
+        setRouteDest(d);
+      }}
+      planningRoute={planningRoute}
+      routeError={routeError}
+      plannedRoutes={plannedRoutes}
+      selectedRouteId={selectedRouteId}
+      onSelectRoute={(id) => {
+        setSelectedRouteId(id);
+        setFitNonce((n) => n + 1);
+      }}
+      onClearAll={clearAllRoutes}
+      onRetryRoute={() => routeOrigin && routeDest && handlePlanRoute(routeOrigin, routeDest, departAt)}
+      onOpenLine={openLineByCodeOrSigla}
+      onOpenSchedules={openSchedulesByCodeOrSigla}
+      onTrackLine={openTrackingByCodeOrSigla}
+      fareId={fareId}
+      onFareChange={handleFareChange}
+      occupancyReports={occupancyReports}
+      departAt={departAt}
+      onDepartAtChange={setDepartAt}
+      onInspectStop={(s) =>
+        handleSelectStop({
+          cod: s.cod,
+          siu: '',
+          nome: s.nome,
+          lat: s.lat,
+          lon: s.lon,
+        })
+      }
+    />
+  );
+
+  const trackingPanel = trackingLine ? (
+    <LiveTrackingView
+      line={trackingLine}
+      lineDetails={lineDetails && lineDetails.cod === trackingLine.cod ? lineDetails : null}
+      loading={loadingLineDetails}
+      selectedVehicleNum={trackingVehicleNum}
+      onSelectVehicle={setTrackingVehicleNum}
+      targetStopCod={targetStopCod}
+      onSelectTargetStop={setTargetStopCod}
+      dropOffAlertEnabled={dropOffAlertEnabled}
+      onToggleDropOffAlert={handleToggleDropOffAlert}
+      fareId={fareId}
+      onFareChange={handleFareChange}
+      occupancyReports={occupancyReports}
+      onReportOccupancy={handleReportOccupancy}
+      onOpenSchedules={openSchedulesForLine}
+      onClose={restoreFromTracking}
+      onFocusVehicle={(lat, lon) => triggerFly(lat, lon, 16)}
+      userLocation={userLocation}
+    />
+  ) : null;
+
+  const homeOverviewPanel = (
+    <HomeOverview
+      activeLandmarkId={activeLandmarkId}
+      onSelectLandmark={handleSelectLandmark}
+      nearbyStops={nearbyStops}
+      loadingStops={loadingStops}
+      searchOriginLabel={searchOriginLabel}
+      onSelectStop={handleSelectStop}
+      onOpenAllStops={() => {
+        setSelectedStop(null);
+        setStopDetails(null);
+        setMobileTab('paradas');
+        setMobileSubView(null);
+        setSheetSnap('full');
+      }}
+      onOpenRoutePicker={() => openMobileRoutePicker()}
+      favoriteCount={favorites.length}
+      onOpenSaved={() => {
+        setSelectedLine(null);
+        setLinesSavedOnly(true);
+        setMobileTab('linhas');
+        setMobileSubView(null);
+        setSheetSnap('full');
+      }}
+      fareId={fareId}
+      onFareChange={handleFareChange}
+      activeRouteSummary={activeRouteSummary}
+      onOpenActiveRoute={
+        activeRouteSummary
+          ? () => {
+              setMobileSubView('routes');
+              setSheetSnap('half');
+            }
+          : undefined
+      }
+    />
+  );
+
+  const mobileSheetBottomClass = hideMobileBottomNav
+    ? 'bottom-0'
+    : 'bottom-[calc(4rem+env(safe-area-inset-bottom))]';
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden app-surface">
@@ -1207,17 +1766,28 @@ export default function BusApp() {
         <BusMap
           theme={theme}
           stops={mapStops}
-          selectedStopCod={selectedStop?.cod ?? null}
+          selectedStopCod={selectedStop?.cod ?? targetStopCod ?? null}
           searchCenter={searchCenter}
           userLocation={userLocation}
-          itineraries={selectedLine && lineDetails ? lineDetails.itinerarios : []}
-          vehicles={selectedLine ? visibleVehicles : []}
-          activeLineSigla={selectedLine?.sgl ?? null}
+          itineraries={activeLineObj && lineDetails ? lineDetails.itinerarios : []}
+          vehicles={activeLineObj ? visibleVehicles : []}
+          activeLineSigla={activeLineObj?.sgl ?? null}
           plannedRoute={activePlannedRoute}
-          routeOrigin={activeTab === 'rotas' ? routeOrigin : null}
-          routeDestination={activeTab === 'rotas' ? routeDest : null}
+          routeOrigin={isRoutesContext ? routeOrigin : null}
+          routeDestination={isRoutesContext ? routeDest : null}
+          selectedLandmark={
+            activeLandmarkId
+              ? (() => {
+                  const lm = FSA_LANDMARKS.find((item) => item.id === activeLandmarkId);
+                  return lm ? { lat: lm.lat, lon: lm.lon, label: lm.label } : null;
+                })()
+              : null
+          }
           pickMode={pickMode}
-          sheetSnap={sheetSnap}
+          sheetSnap={hideMobileBottomNav && sheetSnap === 'closed' ? 'half' : sheetSnap}
+          bottomNavVisible={!hideMobileBottomNav}
+          subViewActive={hideMobileBottomNav}
+          hasLivePill={hasLiveTarget}
           flyTarget={flyTarget}
           fitNonce={fitNonce}
           onStopClick={handleSelectStop}
@@ -1230,8 +1800,8 @@ export default function BusApp() {
 
       {/* Desktop pick-on-map banner */}
       {pickMode && (
-        <div className="fixed left-1/2 top-16 z-40 hidden -translate-x-1/2 items-center gap-2 rounded-[10px] border app-border app-accent-bg px-4 py-2 text-xs font-medium shadow-md md:flex">
-          <MapPin className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+        <div className="fixed left-1/2 top-16 z-40 hidden -translate-x-1/2 items-center gap-2 rounded-xl border app-border app-accent-bg px-4 py-2 text-xs font-medium shadow-md md:flex">
+          <MapPin className="h-4 w-4 shrink-0" strokeWidth={1.75} />
           <span>Toque no mapa para {pickMode === 'origin' ? 'origem' : 'destino'}</span>
           <button
             type="button"
@@ -1246,19 +1816,84 @@ export default function BusApp() {
         </div>
       )}
 
-      {/* Mobile Top Header Stack (safe-area aware, prevents overlap with notch/chips) */}
+      {/* Mobile Top Header Stack */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-col gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:hidden">
-        <div className="pointer-events-auto">
-          <SearchBar compact {...searchBarProps} />
-        </div>
-        <LandmarkChips
-          activeLandmarkId={activeLandmarkId}
-          onSelectLandmark={handleSelectLandmark}
-        />
+        {hideMobileBottomNav ? (
+          <div className="flex items-center justify-end gap-2">
+            {hasLiveTarget && (
+              <div className="pointer-events-auto flex items-center overflow-hidden rounded-xl border app-panel">
+                <button
+                  type="button"
+                  onClick={() => setAutoRefresh((prev) => !prev)}
+                  aria-label={autoRefresh ? 'Pausar atualização automática' : 'Retomar atualização automática'}
+                  className="flex h-10 items-center gap-1.5 pl-3 pr-2 text-xs font-medium cursor-pointer"
+                >
+                  {autoRefresh ? (
+                    <Pause className="h-3.5 w-3.5 app-accent-text" strokeWidth={1.75} />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 app-text-muted" strokeWidth={1.75} />
+                  )}
+                  <span className="font-signage">{autoRefresh ? `${countdown}s` : 'Pausado'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  aria-label="Atualizar agora"
+                  className="flex h-10 w-10 items-center justify-center border-l app-border app-hover cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
+                    strokeWidth={1.75}
+                  />
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="pointer-events-auto">
+              <SearchBar compact {...searchBarProps} />
+            </div>
+            {sheetSnap !== 'full' && (
+              <LandmarkChips
+                activeLandmarkId={activeLandmarkId}
+                onSelectLandmark={handleSelectLandmark}
+              />
+            )}
+            {hasLiveTarget && (
+              <div className="pointer-events-auto flex items-center self-end overflow-hidden rounded-xl border app-panel">
+                <button
+                  type="button"
+                  onClick={() => setAutoRefresh((prev) => !prev)}
+                  aria-label={autoRefresh ? 'Pausar atualização automática' : 'Retomar atualização automática'}
+                  className="flex h-10 items-center gap-1.5 pl-3 pr-2 text-xs font-medium cursor-pointer"
+                >
+                  {autoRefresh ? (
+                    <Pause className="h-3.5 w-3.5 app-accent-text" strokeWidth={1.75} />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 app-text-muted" strokeWidth={1.75} />
+                  )}
+                  <span className="font-signage">{autoRefresh ? `${countdown}s` : 'Pausado'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  aria-label="Atualizar agora"
+                  className="flex h-10 w-10 items-center justify-center border-l app-border app-hover cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
+                    strokeWidth={1.75}
+                  />
+                </button>
+              </div>
+            )}
+          </>
+        )}
 
         {pickMode && (
-          <div className="pointer-events-auto flex items-center justify-center gap-2 self-center rounded-[10px] border app-border app-accent-bg px-3 py-1.5 text-xs font-medium shadow-md">
-            <MapPin className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+          <div className="pointer-events-auto flex items-center justify-center gap-2 self-center rounded-xl border app-border app-accent-bg px-3 py-1.5 text-xs font-medium shadow-md">
+            <MapPin className="h-4 w-4 shrink-0" strokeWidth={1.75} />
             <span>Toque no mapa para {pickMode === 'origin' ? 'origem' : 'destino'}</span>
             <button
               type="button"
@@ -1273,47 +1908,18 @@ export default function BusApp() {
           </div>
         )}
 
-        {hasLiveTarget && (
-          <div className="pointer-events-auto flex items-center self-end overflow-hidden rounded-[10px] border app-panel">
-            <button
-              type="button"
-              onClick={() => setAutoRefresh((prev) => !prev)}
-              aria-label={autoRefresh ? 'Pausar atualização automática' : 'Retomar atualização automática'}
-              className="flex h-9 items-center gap-1.5 pl-3 pr-2 text-xs font-medium cursor-pointer"
-            >
-              {autoRefresh ? (
-                <Pause className="h-3.5 w-3.5 app-accent-text" strokeWidth={1.5} />
-              ) : (
-                <Play className="h-3.5 w-3.5 app-text-muted" strokeWidth={1.5} />
-              )}
-              <span className="font-signage">{autoRefresh ? `${countdown}s` : 'Pausado'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleManualRefresh}
-              aria-label="Atualizar agora"
-              className="flex h-9 w-9 items-center justify-center border-l app-border app-hover cursor-pointer"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
-                strokeWidth={1.5}
-              />
-            </button>
-          </div>
-        )}
-
         {toast && (
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none self-center rounded-[10px] bg-neutral-900 px-3.5 py-2 text-xs font-medium text-white shadow-lg"
+            className="pointer-events-none self-center rounded-xl border app-border app-plate-dark px-3.5 py-2 text-xs font-medium shadow-lg"
           >
             {toast}
           </div>
         )}
       </header>
 
-      {/* Desktop Landmark Chips to the side of the unified sidebar */}
+      {/* Desktop Landmark Chips to the side of sidebar */}
       <div className="pointer-events-none fixed left-[432px] right-4 top-4 z-20 hidden md:block lg:left-[452px]">
         <LandmarkChips
           activeLandmarkId={activeLandmarkId}
@@ -1321,10 +1927,10 @@ export default function BusApp() {
         />
       </div>
 
-      {/* Desktop Bottom-Right Map Controls (uniform 40×40 width) */}
+      {/* Desktop Bottom-Right Map Controls */}
       <div className="fixed bottom-9 right-4 z-20 hidden items-end gap-2 md:flex">
         {hasLiveTarget && (
-          <div className="flex items-center overflow-hidden rounded-[10px] border app-panel">
+          <div className="flex items-center overflow-hidden rounded-xl border app-panel">
             <button
               type="button"
               onClick={() => setAutoRefresh((prev) => !prev)}
@@ -1332,9 +1938,9 @@ export default function BusApp() {
               className="flex h-10 items-center gap-1.5 pl-3 pr-2.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
             >
               {autoRefresh ? (
-                <Pause className="h-4 w-4 app-accent-text" strokeWidth={1.5} />
+                <Pause className="h-4 w-4 app-accent-text" strokeWidth={1.75} />
               ) : (
-                <Play className="h-4 w-4 app-text-muted" strokeWidth={1.5} />
+                <Play className="h-4 w-4 app-text-muted" strokeWidth={1.75} />
               )}
               <span className="font-signage">{autoRefresh ? `${countdown}s` : 'Pausado'}</span>
             </button>
@@ -1346,7 +1952,7 @@ export default function BusApp() {
             >
               <RefreshCw
                 className={`h-4 w-4 ${isRefreshingLive ? 'animate-spin app-accent-text' : ''}`}
-                strokeWidth={1.5}
+                strokeWidth={1.75}
               />
             </button>
           </div>
@@ -1358,16 +1964,16 @@ export default function BusApp() {
             onClick={handleLocateGps}
             aria-label="Usar minha localização GPS"
             title="Minha localização"
-            className="flex h-10 w-10 items-center justify-center rounded-[10px] border app-panel transition-colors duration-150 hover:border-[var(--border-strong)] active:scale-[0.98] cursor-pointer"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border app-panel transition-colors duration-150 hover:border-[var(--border-strong)] active:scale-[0.98] cursor-pointer"
           >
             {locatingGps ? (
-              <Loader2 className="h-[18px] w-[18px] animate-spin app-accent-text" strokeWidth={1.5} />
+              <Loader2 className="h-[18px] w-[18px] animate-spin app-accent-text" strokeWidth={1.75} />
             ) : (
-              <Crosshair className="h-[18px] w-[18px] app-accent-text" strokeWidth={1.5} />
+              <Crosshair className="h-[18px] w-[18px] app-accent-text" strokeWidth={1.75} />
             )}
           </button>
 
-          <div className="flex flex-col overflow-hidden rounded-[10px] border app-panel">
+          <div className="flex flex-col overflow-hidden rounded-xl border app-panel">
             <button
               type="button"
               onClick={() => mapActionsRef.current?.zoomIn()}
@@ -1375,7 +1981,7 @@ export default function BusApp() {
               title="Aumentar zoom"
               className="flex h-10 w-10 items-center justify-center border-b app-border transition-colors duration-150 app-hover cursor-pointer"
             >
-              <Plus className="h-[18px] w-[18px]" strokeWidth={1.5} />
+              <Plus className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -1384,7 +1990,7 @@ export default function BusApp() {
               title="Diminuir zoom"
               className="flex h-10 w-10 items-center justify-center transition-colors duration-150 app-hover cursor-pointer"
             >
-              <Minus className="h-[18px] w-[18px]" strokeWidth={1.5} />
+              <Minus className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </button>
           </div>
         </div>
@@ -1395,7 +2001,7 @@ export default function BusApp() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed right-4 top-16 z-50 hidden rounded-[10px] bg-neutral-900 px-3.5 py-2 text-xs font-medium text-white shadow-lg md:block"
+          className="pointer-events-none fixed right-4 top-16 z-50 hidden rounded-xl border app-border app-plate-dark px-3.5 py-2 text-xs font-medium shadow-lg md:block"
         >
           {toast}
         </div>
@@ -1403,75 +2009,127 @@ export default function BusApp() {
 
       {/* Desktop Unified Sidebar */}
       <aside
-        aria-label="Painel de paradas, linhas, rotas e favoritos"
+        aria-label="Painel de paradas, linhas, rotas e horários"
         className="fixed bottom-4 left-4 top-4 z-20 hidden w-[400px] flex-col overflow-hidden rounded-2xl border app-panel md:flex lg:w-[420px]"
       >
         <div className="shrink-0">
           <SearchBar {...searchBarProps} />
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Seções do Busão FSA"
-          className="main-tablist grid shrink-0 grid-cols-4 border-b app-border"
-        >
-          {TAB_ITEMS.map(({ id, label, icon: Icon }, idx) => {
-            const selected = isSheetVisible && activeTab === id;
-            return (
-              <button
-                key={id}
-                ref={(el) => {
-                  if (isDesktop) tabRefs.current[id] = el;
-                }}
-                id={isDesktop ? `tab-${id}` : undefined}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => handleTabClick(id)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`flex h-11 items-center justify-center gap-2 text-xs font-medium leading-none transition-colors duration-150 cursor-pointer ${
-                  selected ? '' : 'app-text-muted hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {!trackingLine && (
+          <div
+            role="tablist"
+            aria-label="Seções do Busão FSA"
+            className="main-tablist grid shrink-0 grid-cols-4 border-b app-border"
+          >
+            {DESKTOP_TABS.map(({ id, label, icon: Icon }, idx) => {
+              const selected = desktopTab === id;
+              return (
+                <button
+                  key={id}
+                  ref={(el) => {
+                    if (isDesktop) desktopTabRefs.current[id] = el;
+                  }}
+                  id={isDesktop ? `tab-${id}` : undefined}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => handleDesktopTabClick(id)}
+                  onKeyDown={(e) => handleDesktopTabKeyDown(e, idx)}
+                  className={`flex h-11 items-center justify-center gap-1.5 text-xs font-medium leading-none transition-colors duration-150 cursor-pointer ${
+                    selected ? '' : 'app-text-muted hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-        {isDesktop && tabContent}
+        {isDesktop && (
+          trackingLine ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {trackingPanel}
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 custom-scroll">
+                <div role="tabpanel" aria-labelledby="tab-paradas" hidden={desktopTab !== 'paradas'}>
+                  {desktopTab === 'paradas' && (
+                    <>
+                      {stopsPanel}
+                      {!selectedStop && favorites.length > 0 && (
+                        <div className="px-3 pb-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedLine(null);
+                              setLinesSavedOnly(true);
+                              setDesktopTab('linhas');
+                              setMobileTab('linhas');
+                              setMobileSubView(null);
+                            }}
+                            className="inline-flex min-h-[38px] w-fit items-center gap-1.5 rounded-xl border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
+                          >
+                            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" strokeWidth={1.75} aria-hidden="true" />
+                            <span>Favoritos ({favorites.length})</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div role="tabpanel" aria-labelledby="tab-linhas" hidden={desktopTab !== 'linhas'}>
+                  {desktopTab === 'linhas' && linesPanel}
+                </div>
+                <div role="tabpanel" aria-labelledby="tab-horarios" hidden={desktopTab !== 'horarios'}>
+                  {desktopTab === 'horarios' && schedulesPanel}
+                </div>
+                <div role="tabpanel" aria-labelledby="tab-rotas" hidden={desktopTab !== 'rotas'}>
+                  {desktopTab === 'rotas' && routesPanel}
+                </div>
+              </div>
+              {desktopTab === 'paradas' && !selectedStop && (
+                <div className="shrink-0 border-t app-border app-panel p-2.5">
+                  <FareBar fareId={fareId} onFareChange={handleFareChange} mode="strip" />
+                </div>
+              )}
+            </div>
+          )
+        )}
       </aside>
 
-      {/* Mobile GPU-Composited Sliding Sheet Container (slides behind fixed z-30 tab bar) */}
+      {/* Mobile GPU-Composited Sliding Sheet Container */}
       <div
         ref={mobileSheetWrapRef}
         style={{ transform: mobileSheetTransform }}
-        className="fixed inset-x-0 bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-20 flex h-[76dvh] flex-col will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:hidden"
+        className={`fixed inset-x-0 ${mobileSheetBottomClass} z-20 flex h-[76dvh] flex-col will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:hidden`}
       >
-        {/* Mobile Floating "Para onde você vai?" CTA Bar */}
-        <button
-          type="button"
-          onClick={() => {
-            if (plannedRoutes.length > 0) {
-              setActiveTab('rotas');
-              setSheetSnap('half');
-            } else {
-              openMobileRoutePicker();
-            }
-          }}
-          className={`absolute -top-14 left-3 right-16 flex h-11 items-center gap-2.5 rounded-[10px] border px-3 text-left app-panel transition-opacity duration-200 active:scale-[0.99] cursor-pointer ${
-            sheetSnap === 'closed' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          <Search className="h-4 w-4 shrink-0 app-accent-text" strokeWidth={1.75} aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
-            {plannedRoutes.length > 0 && originText && destText
-              ? `${originText} → ${destText}`
-              : 'Para onde você vai?'}
-          </span>
-          <ArrowRight className="h-4 w-4 shrink-0 app-text-muted" strokeWidth={1.5} aria-hidden="true" />
-        </button>
+        {/* Mobile Floating "Para onde ir?" CTA Bar (shown only when sheet is closed) */}
+        {!hideMobileBottomNav && (
+          <button
+            type="button"
+            onClick={() => {
+              if (plannedRoutes.length > 0) {
+                setMobileSubView('routes');
+                setSheetSnap('half');
+              } else {
+                openMobileRoutePicker();
+              }
+            }}
+            className={`absolute -top-14 left-3 right-16 flex h-11 items-center gap-2.5 rounded-xl border px-3 text-left app-panel transition-opacity duration-200 active:scale-[0.99] cursor-pointer ${
+              sheetSnap === 'closed' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <Search className="h-4 w-4 shrink-0 app-accent-text" strokeWidth={1.75} aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">
+              {activeRouteSummary ?? 'Para onde ir?'}
+            </span>
+            <ArrowRight className="h-4 w-4 shrink-0 app-text-muted" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        )}
 
         {/* Mobile GPS Button anchored directly above sliding sheet edge */}
         <button
@@ -1479,28 +2137,28 @@ export default function BusApp() {
           onClick={handleLocateGps}
           aria-label="Usar minha localização GPS"
           title="Minha localização"
-          className={`absolute -top-14 right-3 flex h-11 w-11 items-center justify-center rounded-[10px] border app-panel transition-opacity duration-200 active:scale-[0.98] cursor-pointer ${
+          className={`absolute -top-14 right-3 flex h-11 w-11 items-center justify-center rounded-xl border app-panel transition-opacity duration-200 active:scale-[0.98] cursor-pointer ${
             sheetSnap !== 'full' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
           {locatingGps ? (
-            <Loader2 className="h-[18px] w-[18px] animate-spin app-accent-text" strokeWidth={1.5} />
+            <Loader2 className="h-[18px] w-[18px] animate-spin app-accent-text" strokeWidth={1.75} />
           ) : (
-            <Crosshair className="h-[18px] w-[18px] app-accent-text" strokeWidth={1.5} />
+            <Crosshair className="h-[18px] w-[18px] app-accent-text" strokeWidth={1.75} />
           )}
         </button>
 
-        {/* Inner Sheet Card (inert when closed so floating CTA & GPS remain clickable) */}
+        {/* Inner Sheet Card */}
         <aside
           ref={sheetRef}
-          aria-label="Painel de paradas, linhas, rotas e favoritos"
+          aria-label="Painel mobile do Busão FSA"
           aria-hidden={!isSheetVisible}
-          className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-2xl border-t app-panel ${
-            sheetSnap === 'closed' ? 'pointer-events-none' : 'pointer-events-auto'
+          className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[20px] border-t app-panel ${
+            !hideMobileBottomNav && sheetSnap === 'closed' ? 'pointer-events-none' : 'pointer-events-auto'
           }`}
         >
-          {/* Mobile Drag Pill + Close Button */}
-          <div className="relative flex h-9 w-full shrink-0 items-center justify-center">
+          {/* Drag Pill + Collapse Button */}
+          <div className="relative flex h-8 w-full shrink-0 items-center justify-center">
             <button
               type="button"
               onPointerDown={handleDragStart}
@@ -1512,52 +2170,87 @@ export default function BusApp() {
             >
               <span className="h-1 w-10 rounded-full bg-[var(--text-muted)] opacity-35" />
             </button>
-            <button
-              type="button"
-              onClick={() => setSheetSnap('closed')}
-              aria-label="Recolher painel"
-              className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md app-text-muted app-hover cursor-pointer"
-            >
-              <X className="h-4 w-4" strokeWidth={1.5} />
-            </button>
+            {!hideMobileBottomNav && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSheetSnap('closed');
+                  mobileTabRefs.current[mobileTab]?.focus();
+                }}
+                aria-label="Recolher painel"
+                className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md app-text-muted app-hover cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            )}
           </div>
 
-          {!isDesktop && tabContent}
+          {!isDesktop && (
+            mobileSubView === 'tracking' && trackingLine ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {trackingPanel}
+              </div>
+            ) : (
+              <div
+                className={`min-h-0 flex-1 overflow-y-auto overscroll-contain custom-scroll ${
+                  sheetSnap === 'half' && !hideMobileBottomNav
+                    ? 'pb-[calc(26dvh+1.5rem)]'
+                    : sheetSnap === 'half' && hideMobileBottomNav
+                      ? 'pb-[calc(26dvh+2rem+env(safe-area-inset-bottom))]'
+                      : 'pb-[max(1.5rem,env(safe-area-inset-bottom))]'
+                }`}
+              >
+                {mobileSubView === 'stop-detail'
+                  ? stopsPanel
+                  : mobileSubView === 'routes'
+                    ? routesPanel
+                    : mobileTab === 'mapa'
+                      ? homeOverviewPanel
+                      : mobileTab === 'paradas'
+                        ? stopsPanel
+                        : mobileTab === 'horarios'
+                          ? schedulesPanel
+                          : linesPanel}
+              </div>
+            )
+          )}
         </aside>
       </div>
 
-      {/* Mobile Fixed Opaque 4-Tab Bottom Bar */}
-      <div
-        role="tablist"
-        aria-label="Seções do Busão FSA"
-        className="main-tablist fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t app-border app-panel pb-[env(safe-area-inset-bottom)] md:hidden"
-      >
-        {TAB_ITEMS.map(({ id, label, icon: Icon }, idx) => {
-          const selected = isSheetVisible && activeTab === id;
-          return (
-            <button
-              key={id}
-              ref={(el) => {
-                if (!isDesktop) tabRefs.current[id] = el;
-              }}
-              id={!isDesktop ? `tab-${id}` : undefined}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => handleTabClick(id)}
-              onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              className={`flex h-13 flex-col items-center justify-center gap-1 text-xs font-medium leading-none transition-colors duration-150 cursor-pointer ${
-                selected ? '' : 'app-text-muted hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Icon className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Mobile Fixed Opaque 4-Tab Bottom Bar (hidden on sub-views) */}
+      {!hideMobileBottomNav && (
+        <nav
+          role="tablist"
+          aria-label="Seções do Busão FSA"
+          className="main-tablist main-tablist-bottom fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t app-border app-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+        >
+          {MOBILE_TABS.map(({ id, label, icon: Icon }, idx) => {
+            const selected = isSheetVisible && mobileTab === id;
+            return (
+              <button
+                key={id}
+                ref={(el) => {
+                  if (!isDesktop) mobileTabRefs.current[id] = el;
+                }}
+                id={!isDesktop ? `mob-tab-${id}` : undefined}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => handleMobileTabClick(id)}
+                onKeyDown={(e) => handleMobileTabKeyDown(e, idx)}
+                className={`flex h-16 flex-col items-center justify-center gap-1 text-xs font-medium leading-none transition-colors duration-150 cursor-pointer ${
+                  selected ? '' : 'app-text-muted hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="h-[19px] w-[19px]" strokeWidth={1.75} aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
-      {/* Mobile Full-Screen Route Picker (Uber/Google Maps style) */}
+      {/* Mobile Full-Screen Route Picker */}
       <MobileRoutePicker
         open={mobileRoutePickerOpen}
         initialField={mobilePickerInitialField}
@@ -1567,9 +2260,7 @@ export default function BusApp() {
         destText={destText}
         referenceCenter={userLocation ?? searchCenter}
         recentPlaces={recentPlaces}
-        favoriteStops={favorites
-          .filter((f): f is Extract<FavoriteItem, { type: 'stop' }> => f.type === 'stop')
-          .map((f) => ({ cod: f.cod, nome: f.nome, lat: f.lat, lon: f.lon }))}
+        favoriteStops={favoriteStopsList}
         placeSuggestions={placeSuggestions}
         loadingSuggestions={loadingSuggestions}
         onOriginTextChange={(v) => {
@@ -1600,7 +2291,8 @@ export default function BusApp() {
           handleUseGpsForOrigin();
           if (routeDest) {
             setMobileRoutePickerOpen(false);
-            setActiveTab('rotas');
+            setDesktopTab('rotas');
+            setMobileSubView('routes');
             setSheetSnap('half');
           }
         }}
@@ -1641,7 +2333,8 @@ export default function BusApp() {
 
           if (nextOrigin && nextDest) {
             setMobileRoutePickerOpen(false);
-            setActiveTab('rotas');
+            setDesktopTab('rotas');
+            setMobileSubView('routes');
             setSheetSnap('half');
           }
         }}

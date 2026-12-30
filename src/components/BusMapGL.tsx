@@ -13,6 +13,66 @@ interface BusMapGLProps extends BusMapProps {
   onWebGLError?: () => void;
 }
 
+type SheetSnap = 'closed' | 'half' | 'full';
+
+interface MapPadding {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+function computeMapPadding(
+  containerEl: HTMLElement | null,
+  sheetSnap: SheetSnap,
+  bottomNavVisible: boolean,
+  subViewActive: boolean,
+  hasLivePill: boolean
+): MapPadding {
+  const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+  const vw = containerEl?.clientWidth || winW;
+  const vh = containerEl?.clientHeight || winH;
+
+  let top: number;
+  let bottom: number;
+  let left: number;
+  let right: number;
+
+  if (winW >= 768) {
+    left = winW >= 1024 ? 452 : 432;
+    right = 72;
+    top = 76;
+    bottom = 56;
+  } else {
+    left = 28;
+    right = 28;
+    top = (subViewActive ? 28 : 132) + (hasLivePill ? 44 : 0);
+    if (sheetSnap === 'closed') {
+      bottom = (bottomNavVisible ? 64 : 0) + 72;
+    } else if (sheetSnap === 'half') {
+      bottom = Math.round(winH * 0.5) + (bottomNavVisible ? 64 : 0) + 16;
+    } else {
+      bottom = Math.min(Math.round(winH * 0.72), Math.max(120, winH - top - 80));
+    }
+  }
+
+  const maxHoriz = Math.max(0, vw - 81);
+  if (left + right > maxHoriz) {
+    const scale = maxHoriz / (left + right);
+    left = Math.floor(left * scale);
+    right = Math.floor(right * scale);
+  }
+  const maxVert = Math.max(0, vh - 81);
+  if (top + bottom > maxVert) {
+    const scale = maxVert / (top + bottom);
+    top = Math.floor(top * scale);
+    bottom = Math.floor(bottom * scale);
+  }
+
+  return { top, bottom, left, right };
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -125,14 +185,14 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
       id: 'radius-fill',
       type: 'fill',
       source: 'radius-src',
-      paint: { 'fill-color': '#047857', 'fill-opacity': 0.07 },
+      paint: { 'fill-color': '#1d4ed8', 'fill-opacity': 0.07 },
     });
     map.addLayer({
       id: 'radius-line',
       type: 'line',
       source: 'radius-src',
       paint: {
-        'line-color': isDark ? '#10b981' : '#047857',
+        'line-color': isDark ? '#60a5fa' : '#1d4ed8',
         'line-width': 1.5,
         'line-opacity': 0.45,
         'line-dasharray': [4, 4],
@@ -224,10 +284,10 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
         'circle-color': [
           'case',
           ['boolean', ['get', 'selected'], false],
-          isDark ? '#10b981' : '#047857',
+          isDark ? '#60a5fa' : '#1d4ed8',
           ['boolean', ['get', 'lineMode'], false],
           isDark ? '#1c1e20' : '#ffffff',
-          '#0f766e',
+          isDark ? '#60a5fa' : '#1d4ed8',
         ],
         'circle-stroke-width': [
           'case',
@@ -242,7 +302,7 @@ function ensureDynamicLayers(map: maplibregl.Map, theme: ResolvedTheme) {
           ['boolean', ['get', 'selected'], false],
           '#ffffff',
           ['boolean', ['get', 'lineMode'], false],
-          isDark ? '#10b981' : '#047857',
+          isDark ? '#60a5fa' : '#1d4ed8',
           '#ffffff',
         ],
         'circle-opacity': [
@@ -271,8 +331,12 @@ export default function BusMap({
   plannedRoute,
   routeOrigin,
   routeDestination,
+  selectedLandmark,
   pickMode,
   sheetSnap = 'closed',
+  bottomNavVisible = true,
+  subViewActive = false,
+  hasLivePill = false,
   flyTarget,
   fitNonce,
   onStopClick,
@@ -297,6 +361,19 @@ export default function BusMap({
   onStopClickRef.current = onStopClick;
   onMapClickRef.current = onMapClick;
   onWebGLErrorRef.current = onWebGLError;
+
+  const viewportRef = useRef({
+    sheetSnap,
+    bottomNavVisible,
+    subViewActive,
+    hasLivePill,
+  });
+  viewportRef.current = {
+    sheetSnap,
+    bottomNavVisible,
+    subViewActive,
+    hasLivePill,
+  };
 
   const latestDataRef = useRef({
     theme,
@@ -682,16 +759,41 @@ export default function BusMap({
         .addTo(map);
       pinMarkersRef.current.push(m);
     }
-  }, [routeOrigin, routeDestination, plannedRoute]);
+
+    if (selectedLandmark && !plannedRoute && !activeLineSigla) {
+      const el = document.createElement('div');
+      el.style.cssText =
+        'display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:9999px;background:#1d4ed8;color:#ffffff;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(15,23,42,0.28);font-size:11px;font-weight:600;white-space:nowrap;pointer-events:none;';
+      el.textContent = selectedLandmark.label;
+      const m = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -4] })
+        .setLngLat([selectedLandmark.lon, selectedLandmark.lat])
+        .addTo(map);
+      pinMarkersRef.current.push(m);
+    }
+  }, [routeOrigin, routeDestination, plannedRoute, selectedLandmark, activeLineSigla]);
+
+  const lastFlyNonceRef = useRef(0);
 
   // Fly to explicit target
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !flyTarget) return;
+    if (flyTarget.nonce === lastFlyNonceRef.current) return;
+    lastFlyNonceRef.current = flyTarget.nonce;
+    const vp = viewportRef.current;
+    const padding = computeMapPadding(
+      containerRef.current,
+      vp.sheetSnap,
+      vp.bottomNavVisible,
+      vp.subViewActive,
+      vp.hasLivePill
+    );
+    map.stop();
     map.flyTo({
       center: [flyTarget.lon, flyTarget.lat],
       zoom: flyTarget.zoom ?? 15.5,
-      duration: 750,
+      padding,
+      duration: 650,
     });
   }, [flyTarget]);
 
@@ -722,22 +824,44 @@ export default function BusMap({
       new maplibregl.LngLatBounds(coords[0], coords[0])
     );
 
-    const isDesktop = window.matchMedia('(min-width: 768px)').matches;
-    const mobileBottom =
-      sheetSnap === 'closed' ? 88 : Math.round(window.innerHeight * 0.48);
-    map.fitBounds(bounds as LngLatBoundsLike, {
-      padding: isDesktop
-        ? { top: 76, bottom: 56, left: 452, right: 72 }
-        : { top: 120, bottom: mobileBottom, left: 32, right: 32 },
+    map.stop();
+    const basePadding = computeMapPadding(
+      containerRef.current,
+      sheetSnap,
+      bottomNavVisible,
+      subViewActive,
+      hasLivePill
+    );
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const padding = isMobile
+      ? { ...basePadding, left: Math.max(basePadding.left, 44), right: Math.max(basePadding.right, 44) }
+      : basePadding;
+    const cam = map.cameraForBounds(bounds as LngLatBoundsLike, {
+      padding,
       maxZoom: 15.5,
-      duration: 700,
     });
+    if (cam && cam.center) {
+      map.easeTo({
+        center: cam.center,
+        zoom: cam.zoom ?? 13.5,
+        padding,
+        duration: 450,
+      });
+    } else {
+      map.easeTo({
+        center: bounds.getCenter(),
+        zoom: 13,
+        padding,
+        duration: 450,
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitNonce]);
+  }, [fitNonce, plannedRoute?.id]);
 
   return (
     <div
       ref={containerRef}
+      role="application"
       data-map-theme={theme}
       className="h-full w-full"
       aria-label="Mapa vetorial interativo do transporte coletivo de Feira de Santana"

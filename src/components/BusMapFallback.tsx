@@ -11,6 +11,66 @@ const TILE_OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const TILE_ATTR =
   '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
 
+type SheetSnap = 'closed' | 'half' | 'full';
+
+interface MapPadding {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+function computeMapPadding(
+  containerEl: HTMLElement | null,
+  sheetSnap: SheetSnap,
+  bottomNavVisible: boolean,
+  subViewActive: boolean,
+  hasLivePill: boolean
+): MapPadding {
+  const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+  const vw = containerEl?.clientWidth || winW;
+  const vh = containerEl?.clientHeight || winH;
+
+  let top: number;
+  let bottom: number;
+  let left: number;
+  let right: number;
+
+  if (winW >= 768) {
+    left = winW >= 1024 ? 452 : 432;
+    right = 72;
+    top = 76;
+    bottom = 56;
+  } else {
+    left = 28;
+    right = 28;
+    top = (subViewActive ? 28 : 132) + (hasLivePill ? 44 : 0);
+    if (sheetSnap === 'closed') {
+      bottom = (bottomNavVisible ? 64 : 0) + 72;
+    } else if (sheetSnap === 'half') {
+      bottom = Math.round(winH * 0.5) + (bottomNavVisible ? 64 : 0) + 16;
+    } else {
+      bottom = Math.min(Math.round(winH * 0.72), Math.max(120, winH - top - 80));
+    }
+  }
+
+  const maxHoriz = Math.max(0, vw - 81);
+  if (left + right > maxHoriz) {
+    const scale = maxHoriz / (left + right);
+    left = Math.floor(left * scale);
+    right = Math.floor(right * scale);
+  }
+  const maxVert = Math.max(0, vh - 81);
+  if (top + bottom > maxVert) {
+    const scale = maxVert / (top + bottom);
+    top = Math.floor(top * scale);
+    bottom = Math.floor(bottom * scale);
+  }
+
+  return { top, bottom, left, right };
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -53,9 +113,9 @@ function createPinIcon(text: string, bg: string, size = 30): L.DivIcon {
 }
 
 function createStopIcon(selected: boolean, lineMode: boolean, isDark: boolean): L.DivIcon {
-  const accent = isDark ? '#10b981' : '#047857';
+  const accent = isDark ? '#60a5fa' : '#1d4ed8';
   const size = selected ? 16 : lineMode ? 10 : 12;
-  const bg = selected ? accent : lineMode ? (isDark ? '#1c1e20' : '#ffffff') : '#0f766e';
+  const bg = selected ? accent : lineMode ? (isDark ? '#1c1e20' : '#ffffff') : accent;
   const border = selected ? '#ffffff' : lineMode ? accent : '#ffffff';
   return L.divIcon({
     className: '',
@@ -77,8 +137,12 @@ export default function BusMapFallback({
   plannedRoute,
   routeOrigin,
   routeDestination,
+  selectedLandmark,
   pickMode,
   sheetSnap = 'closed',
+  bottomNavVisible = true,
+  subViewActive = false,
+  hasLivePill = false,
   flyTarget,
   fitNonce,
   onStopClick,
@@ -97,6 +161,19 @@ export default function BusMapFallback({
   const onMapClickRef = useRef(onMapClick);
   onStopClickRef.current = onStopClick;
   onMapClickRef.current = onMapClick;
+
+  const viewportRef = useRef({
+    sheetSnap,
+    bottomNavVisible,
+    subViewActive,
+    hasLivePill,
+  });
+  viewportRef.current = {
+    sheetSnap,
+    bottomNavVisible,
+    subViewActive,
+    hasLivePill,
+  };
 
   // Initialize Leaflet 2D map once
   useEffect(() => {
@@ -152,10 +229,10 @@ export default function BusMapFallback({
     if (searchCenter && !activeLineSigla && !plannedRoute) {
       L.circle([searchCenter.lat, searchCenter.lon], {
         radius: 1000,
-        color: theme === 'dark' ? '#10b981' : '#047857',
+        color: theme === 'dark' ? '#60a5fa' : '#1d4ed8',
         weight: 1.5,
         opacity: 0.45,
-        fillColor: '#047857',
+        fillColor: '#1d4ed8',
         fillOpacity: 0.06,
         dashArray: '5 6',
         interactive: false,
@@ -360,13 +437,42 @@ export default function BusMapFallback({
         )
         .addTo(group);
     }
-  }, [routeOrigin, routeDestination, plannedRoute]);
 
-  // Fly to explicit target
+    if (selectedLandmark && !plannedRoute && !activeLineSigla) {
+      const lmIcon = L.divIcon({
+        className: '',
+        html: `<div style="display:inline-flex;align-items:center;padding:4px 9px;border-radius:9999px;background:#1d4ed8;color:#ffffff;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(15,23,42,0.28);font-size:11px;font-weight:600;white-space:nowrap;">${escapeHtml(selectedLandmark.label)}</div>`,
+        iconAnchor: [40, 26],
+      });
+      L.marker([selectedLandmark.lat, selectedLandmark.lon], {
+        icon: lmIcon,
+        zIndexOffset: 750,
+        interactive: false,
+      }).addTo(group);
+    }
+  }, [routeOrigin, routeDestination, plannedRoute, selectedLandmark, activeLineSigla]);
+
+  // Fly to explicit target (offset camera center so target lands in center of visible gap)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !flyTarget) return;
-    map.flyTo([flyTarget.lat, flyTarget.lon], flyTarget.zoom ?? 15.5, { duration: 0.7 });
+    const vp = viewportRef.current;
+    const pad = computeMapPadding(
+      containerRef.current,
+      vp.sheetSnap,
+      vp.bottomNavVisible,
+      vp.subViewActive,
+      vp.hasLivePill
+    );
+    const desiredZoom = flyTarget.zoom ?? 15.5;
+    const maxZoom = map.getMaxZoom();
+    const targetZoom = Number.isFinite(maxZoom) ? Math.min(desiredZoom, maxZoom) : desiredZoom;
+    const pt = map.project([flyTarget.lat, flyTarget.lon], targetZoom);
+    // Shift camera center opposite to overlay so pin appears in center of visible gap
+    const offsetX = (pad.right - pad.left) / 2;
+    const offsetY = (pad.bottom - pad.top) / 2;
+    const adjustedCenter = map.unproject(L.point(pt.x + offsetX, pt.y + offsetY), targetZoom);
+    map.flyTo(adjustedCenter, targetZoom, { duration: 0.65 });
   }, [flyTarget]);
 
   // Fit bounds when route or line loads
@@ -392,22 +498,28 @@ export default function BusMapFallback({
 
     if (coords.length < 2) return;
     const bounds = L.latLngBounds(coords);
-    const isDesktop = window.matchMedia('(min-width: 768px)').matches;
-    const mobileBottom =
-      sheetSnap === 'closed' ? 88 : Math.round(window.innerHeight * 0.48);
+    const vp = viewportRef.current;
+    const pad = computeMapPadding(
+      containerRef.current,
+      vp.sheetSnap,
+      vp.bottomNavVisible,
+      vp.subViewActive,
+      vp.hasLivePill
+    );
     map.fitBounds(bounds, {
-      paddingTopLeft: isDesktop ? [452, 76] : [32, 120],
-      paddingBottomRight: isDesktop ? [72, 56] : [32, mobileBottom],
+      paddingTopLeft: [pad.left, pad.top],
+      paddingBottomRight: [pad.right, pad.bottom],
       maxZoom: 15.5,
       animate: true,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitNonce]);
+  }, [fitNonce, plannedRoute?.id]);
 
   return (
     <div className="relative h-full w-full">
       <div
         ref={containerRef}
+        role="application"
         data-map-theme={theme}
         className="relative z-0 h-full w-full"
         aria-label="Mapa 2D interativo do transporte coletivo de Feira de Santana"

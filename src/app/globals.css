@@ -2,74 +2,88 @@
 @import "maplibre-gl/dist/maplibre-gl.css";
 
 @theme inline {
-  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-instrument), ui-sans-serif, system-ui, sans-serif;
   --font-signage: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Light — Limestone / Chalk */
-  --surface-light: #ffffff;
+  /* Light — Sinalização Baiana Moderna (Azul Cobalto + Âmbar Terminal) */
+  --surface-light: #f7f8fa;
   --surface-panel-light: #ffffff;
   --surface-card-light: #ffffff;
-  --surface-canvas-light: #f6f6f4;
-  --surface-subtle-light: #f2f2ef;
-  --surface-hover-light: #e8e8e4;
-  --text-primary-light: #141514;
-  --text-secondary-light: #525451;
-  --text-muted-light: #6e716d;
-  --border-light: rgba(20, 21, 20, 0.08);
-  --border-strong-light: rgba(20, 21, 20, 0.16);
-  --shadow-panel-light: 0 4px 16px rgba(20, 21, 20, 0.08), 0 1px 2px rgba(20, 21, 20, 0.05);
+  --surface-canvas-light: #edf0f5;
+  --surface-subtle-light: #eef0f4;
+  --surface-hover-light: #e4e8f0;
+  --text-primary-light: #0f172a;
+  --text-secondary-light: #334155;
+  --text-muted-light: #4f5e73;
+  --border-light: rgba(15, 23, 42, 0.1);
+  --border-strong-light: rgba(15, 23, 42, 0.2);
+  --shadow-panel-light: 0 6px 20px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
 
-  /* Dark — Asphalt Graphite */
-  --surface-dark: #161718;
-  --surface-panel-dark: #161718;
-  --surface-card-dark: #1c1e20;
-  --surface-canvas-dark: #111213;
-  --surface-subtle-dark: #1e2022;
-  --surface-hover-dark: #272a2d;
-  --text-primary-dark: #f0f0ee;
-  --text-secondary-dark: #a4a6a2;
-  --text-muted-dark: #828580;
-  --border-dark: rgba(240, 240, 238, 0.09);
-  --border-strong-dark: rgba(240, 240, 238, 0.16);
-  --shadow-panel-dark: 0 8px 24px rgba(0, 0, 0, 0.36);
+  /* Dark — Carvão Terminal */
+  --surface-dark: #111318;
+  --surface-panel-dark: #111318;
+  --surface-card-dark: #191d24;
+  --surface-canvas-dark: #0b0e14;
+  --surface-subtle-dark: #20252e;
+  --surface-hover-dark: #2a313d;
+  --text-primary-dark: #f1f5f9;
+  --text-secondary-dark: #cbd5e1;
+  --text-muted-dark: #94a3b8;
+  --border-dark: rgba(241, 245, 249, 0.12);
+  --border-strong-dark: rgba(241, 245, 249, 0.2);
+  --shadow-panel-dark: 0 10px 28px rgba(0, 0, 0, 0.44);
 
-  /* Accent */
-  --accent-light: #047857;
-  --accent-dark: #10b981;
+  /* Primary Accent — Azul Cobalto (WCAG AA on card & subtle) */
+  --accent-light: #1d4ed8;
+  --accent-dark: #60a5fa;
   --accent-fg-light: #ffffff;
-  --accent-fg-dark: #052e23;
-  --accent-soft-light: rgba(4, 120, 87, 0.10);
-  --accent-soft-dark: rgba(16, 185, 129, 0.14);
-  --accent-soft-fg-light: #065f46;
-  --accent-soft-fg-dark: #6ee7b7;
+  --accent-fg-dark: #081226;
+  --accent-soft-light: #eff6ff;
+  --accent-soft-dark: rgba(96, 165, 250, 0.16);
+  --accent-soft-fg-light: #1e40af;
+  --accent-soft-fg-dark: #bfdbfe;
+
+  /* Secondary Accent — Âmbar Terminal (WCAG AA contrast) */
+  --amber-light: #b45309;
+  --amber-dark: #fbbf24;
+  --amber-soft-light: #fef3c7;
+  --amber-soft-dark: rgba(245, 158, 11, 0.16);
+  --amber-soft-fg-light: #92400e;
+  --amber-soft-fg-dark: #fcd34d;
+
+  /* Route Plates */
+  --plate-dark-bg-light: #0f172a;
+  --plate-dark-bg-dark: #28303e;
+  --plate-dark-fg-light: #ffffff;
+  --plate-dark-fg-dark: #f8fafc;
 
   /* Semantic Status */
-  --leg-walk-bg-light: #ebebea;
-  --leg-walk-bg-dark: #252729;
-  --leg-walk-fg-light: #3f423e;
-  --leg-walk-fg-dark: #cfd1cd;
-  --badge-transfer-bg-light: #e0f2fe;
-  --badge-transfer-bg-dark: rgba(56, 189, 248, 0.14);
-  --badge-transfer-fg-light: #0369a1;
-  --badge-transfer-fg-dark: #7dd3fc;
+  --leg-walk-bg-light: #e7ebf2;
+  --leg-walk-bg-dark: #232833;
+  --leg-walk-fg-light: #334155;
+  --leg-walk-fg-dark: #cbd5e1;
+  --badge-transfer-bg-light: #fef3c7;
+  --badge-transfer-bg-dark: rgba(245, 158, 11, 0.16);
+  --badge-transfer-fg-light: #92400e;
+  --badge-transfer-fg-dark: #fcd34d;
   --badge-direct-bg-light: #dcfce7;
-  --badge-direct-bg-dark: rgba(16, 185, 129, 0.16);
+  --badge-direct-bg-dark: rgba(34, 197, 94, 0.16);
   --badge-direct-fg-light: #166534;
-  --badge-direct-fg-dark: #6ee7b7;
+  --badge-direct-fg-dark: #86efac;
   --status-warn-bg-light: #fef3c7;
-  --status-warn-bg-dark: rgba(245, 158, 11, 0.14);
+  --status-warn-bg-dark: rgba(245, 158, 11, 0.16);
   --status-warn-fg-light: #92400e;
-  --status-warn-fg-dark: #fbbf24;
+  --status-warn-fg-dark: #fcd34d;
   --status-error-bg-light: #fef2f2;
-  --status-error-bg-dark: rgba(229, 72, 77, 0.14);
+  --status-error-bg-dark: rgba(239, 68, 68, 0.16);
   --status-error-fg-light: #b91c1c;
-  --status-error-fg-dark: #f87171;
-  --status-error-border-light: rgba(185, 28, 28, 0.20);
-  --status-error-border-dark: rgba(248, 113, 113, 0.25);
+  --status-error-fg-dark: #fca5a5;
+  --status-error-border-light: rgba(185, 28, 28, 0.2);
+  --status-error-border-dark: rgba(248, 113, 113, 0.28);
   --status-fav-light: #d97706;
   --status-fav-dark: #f59e0b;
 
@@ -90,6 +104,11 @@
   --accent-fg: var(--accent-fg-light);
   --accent-soft: var(--accent-soft-light);
   --accent-soft-fg: var(--accent-soft-fg-light);
+  --amber: var(--amber-light);
+  --amber-soft: var(--amber-soft-light);
+  --amber-soft-fg: var(--amber-soft-fg-light);
+  --plate-dark-bg: var(--plate-dark-bg-light);
+  --plate-dark-fg: var(--plate-dark-fg-light);
   --leg-walk-bg: var(--leg-walk-bg-light);
   --leg-walk-fg: var(--leg-walk-fg-light);
   --badge-transfer-bg: var(--badge-transfer-bg-light);
@@ -126,6 +145,11 @@
     --accent-fg: var(--accent-fg-dark);
     --accent-soft: var(--accent-soft-dark);
     --accent-soft-fg: var(--accent-soft-fg-dark);
+    --amber: var(--amber-dark);
+    --amber-soft: var(--amber-soft-dark);
+    --amber-soft-fg: var(--amber-soft-fg-dark);
+    --plate-dark-bg: var(--plate-dark-bg-dark);
+    --plate-dark-fg: var(--plate-dark-fg-dark);
     --leg-walk-bg: var(--leg-walk-bg-dark);
     --leg-walk-fg: var(--leg-walk-fg-dark);
     --badge-transfer-bg: var(--badge-transfer-bg-dark);
@@ -158,6 +182,11 @@
     --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
     --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
     --accent-soft-fg: light-dark(var(--accent-soft-fg-light), var(--accent-soft-fg-dark));
+    --amber: light-dark(var(--amber-light), var(--amber-dark));
+    --amber-soft: light-dark(var(--amber-soft-light), var(--amber-soft-dark));
+    --amber-soft-fg: light-dark(var(--amber-soft-fg-light), var(--amber-soft-fg-dark));
+    --plate-dark-bg: light-dark(var(--plate-dark-bg-light), var(--plate-dark-bg-dark));
+    --plate-dark-fg: light-dark(var(--plate-dark-fg-light), var(--plate-dark-fg-dark));
     --leg-walk-bg: light-dark(var(--leg-walk-bg-light), var(--leg-walk-bg-dark));
     --leg-walk-fg: light-dark(var(--leg-walk-fg-light), var(--leg-walk-fg-dark));
     --badge-transfer-bg: light-dark(var(--badge-transfer-bg-light), var(--badge-transfer-bg-dark));
@@ -191,6 +220,11 @@
   --accent-fg: var(--accent-fg-dark);
   --accent-soft: var(--accent-soft-dark);
   --accent-soft-fg: var(--accent-soft-fg-dark);
+  --amber: var(--amber-dark);
+  --amber-soft: var(--amber-soft-dark);
+  --amber-soft-fg: var(--amber-soft-fg-dark);
+  --plate-dark-bg: var(--plate-dark-bg-dark);
+  --plate-dark-fg: var(--plate-dark-fg-dark);
   --leg-walk-bg: var(--leg-walk-bg-dark);
   --leg-walk-fg: var(--leg-walk-fg-dark);
   --badge-transfer-bg: var(--badge-transfer-bg-dark);
@@ -223,6 +257,11 @@
   --accent-fg: var(--accent-fg-light);
   --accent-soft: var(--accent-soft-light);
   --accent-soft-fg: var(--accent-soft-fg-light);
+  --amber: var(--amber-light);
+  --amber-soft: var(--amber-soft-light);
+  --amber-soft-fg: var(--amber-soft-fg-light);
+  --plate-dark-bg: var(--plate-dark-bg-light);
+  --plate-dark-fg: var(--plate-dark-fg-light);
   --leg-walk-bg: var(--leg-walk-bg-light);
   --leg-walk-fg: var(--leg-walk-fg-light);
   --badge-transfer-bg: var(--badge-transfer-bg-light);
@@ -262,7 +301,8 @@ a:focus-visible {
 .font-signage {
   font-family: var(--font-signage);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0;
+  letter-spacing: -0.01em;
+  word-spacing: -0.18em;
 }
 
 .app-surface {
@@ -322,6 +362,47 @@ a:focus-visible {
   color: var(--accent-soft-fg);
 }
 
+.app-amber-text {
+  color: var(--amber);
+}
+
+.app-amber-soft {
+  background-color: var(--amber-soft);
+  color: var(--amber-soft-fg);
+}
+
+.app-plate-dark {
+  background-color: var(--plate-dark-bg);
+  color: var(--plate-dark-fg);
+}
+
+.bus-render-frame {
+  background-color: #f1f5f9;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  .bus-render-frame {
+    background-color: #cbd5e1;
+    border-color: rgba(241, 245, 249, 0.14);
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .bus-render-frame {
+  background-color: #cbd5e1;
+  border-color: rgba(241, 245, 249, 0.14);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .bus-render-frame {
+  background-color: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.bus-render-img {
+  mix-blend-mode: multiply;
+  object-fit: contain;
+}
+
 .app-walk-pill {
   background-color: var(--leg-walk-bg);
   color: var(--leg-walk-fg);
@@ -370,10 +451,26 @@ a:focus-visible {
   border-radius: 2px 2px 0 0;
 }
 
-/* Scrollbar styling */
+.main-tablist-bottom [role="tab"][aria-selected="true"]::after {
+  inset: 0 22% auto;
+  border-block-end: none;
+  border-block-start: 2px solid var(--accent);
+  border-radius: 0 0 2px 2px;
+}
+
+/* Scrollbar styling (hide thick scrollbars on mobile) */
 .custom-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@media (max-width: 767px) {
+  .custom-scroll {
+    scrollbar-width: none;
+  }
+  .custom-scroll::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @supports not (scrollbar-color: auto) {
@@ -407,11 +504,44 @@ a:focus-visible {
 }
 
 .maplibregl-ctrl-attrib {
-  font-size: 11px !important;
+  font-size: 10px !important;
   background-color: var(--surface-panel) !important;
   color: var(--text-muted) !important;
-  border-radius: 8px 0 0 0;
-  padding: 2px 6px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 10px !important;
+  box-shadow: var(--shadow-panel) !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  min-height: 24px !important;
+  padding: 0 28px 0 0 !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) {
+  padding: 0 !important;
+  width: 24px !important;
+  height: 24px !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) .maplibregl-ctrl-attrib-inner {
+  display: none !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact-show .maplibregl-ctrl-attrib-inner {
+  display: inline-block !important;
+  padding: 2px 6px 2px 8px !important;
+  white-space: nowrap !important;
+}
+
+.maplibregl-ctrl-attrib-button {
+  background-color: transparent !important;
+  color: var(--text-primary) !important;
+  width: 24px !important;
+  height: 24px !important;
+}
+
+[data-map-theme="dark"] .maplibregl-ctrl-attrib-button {
+  filter: invert(1) brightness(1.1);
 }
 
 .maplibregl-ctrl-attrib a {
@@ -432,11 +562,18 @@ a:focus-visible {
   border-bottom-color: var(--surface-card) !important;
 }
 
+/* Subtle horizontal scroll fade hint */
+.scroll-fade-x {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%);
+}
+
 /* Keep attribution above the fixed mobile bottom tab bar */
 @media (max-width: 767px) {
   .maplibregl-ctrl-bottom-right,
   .leaflet-bottom.leaflet-right {
-    bottom: calc(56px + env(safe-area-inset-bottom));
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    right: 8px;
   }
 }
 
@@ -447,7 +584,7 @@ a:focus-visible {
 }
 
 [data-map-theme="dark"] .leaflet-tile-pane {
-  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
 }
 
 .leaflet-control-zoom {

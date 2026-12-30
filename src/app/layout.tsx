@@ -1,11 +1,11 @@
 import type { Metadata, Viewport } from 'next';
-import { IBM_Plex_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { IBM_Plex_Mono, Instrument_Sans } from 'next/font/google';
 import './globals.css';
 
-const plusJakarta = Plus_Jakarta_Sans({
+const instrumentSans = Instrument_Sans({
   subsets: ['latin'],
   display: 'swap',
-  variable: '--font-plus-jakarta',
+  variable: '--font-instrument',
 });
 
 const ibmPlexMono = IBM_Plex_Mono({
@@ -40,8 +40,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
   viewportFit: 'cover',
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
-    { media: '(prefers-color-scheme: dark)', color: '#161718' },
+    { media: '(prefers-color-scheme: light)', color: '#f7f8fa' },
+    { media: '(prefers-color-scheme: dark)', color: '#111318' },
   ],
 };
 
@@ -55,7 +55,7 @@ export default function RootLayout({
   return (
     <html
       lang="pt-BR"
-      className={`${plusJakarta.variable} ${ibmPlexMono.variable}`}
+      className={`${instrumentSans.variable} ${ibmPlexMono.variable}`}
       suppressHydrationWarning
     >
       <head>

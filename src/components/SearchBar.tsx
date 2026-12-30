@@ -75,6 +75,11 @@ export default function SearchBar({
   }, [visiblePlaces, visibleLines]);
 
   const showDropdown = focused && query.trim().length > 0;
+  const listboxId = compact ? 'search-listbox-mobile' : 'search-listbox-desktop';
+  const activeOptionId =
+    showDropdown && activeIdx >= 0 && activeIdx < entries.length
+      ? `${listboxId}-opt-${activeIdx}`
+      : undefined;
 
   const activateEntry = (entry: DropdownEntry) => {
     if (entry.kind === 'place') {
@@ -106,7 +111,7 @@ export default function SearchBar({
         aria-label="Busão FSA — Voltar ao centro"
       >
         <span className="flex h-7 w-7 items-center justify-center rounded-md app-accent-bg">
-          <Bus className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
+          <Bus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
         </span>
         {!compact && (
           <span className="hidden text-sm font-semibold tracking-tight lg:inline">
@@ -119,7 +124,7 @@ export default function SearchBar({
       <div className="relative min-w-0 flex-1">
         <Search
           className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 app-text-muted"
-          strokeWidth={1.5}
+          strokeWidth={1.75}
           aria-hidden="true"
         />
         <input
@@ -151,9 +156,12 @@ export default function SearchBar({
             }
           }}
           placeholder="Linha ou local"
+          role="combobox"
+          aria-autocomplete="list"
           aria-label="Buscar linha ou local em Feira de Santana"
           aria-expanded={showDropdown}
-          aria-controls={compact ? 'search-listbox-mobile' : 'search-listbox-desktop'}
+          aria-controls={showDropdown ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           className="h-11 w-full rounded-lg border app-border app-subtle pl-9 pr-8 text-sm outline-none transition-colors duration-150 placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] md:h-10"
         />
         {query && (
@@ -166,7 +174,7 @@ export default function SearchBar({
             aria-label="Limpar busca"
             className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 app-text-muted transition-colors duration-150 hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <X className="h-4 w-4" strokeWidth={1.5} />
+            <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
         )}
       </div>
@@ -184,7 +192,7 @@ export default function SearchBar({
             : 'app-border app-subtle app-text-secondary app-hover hover:text-[var(--text-primary)]'
         }`}
       >
-        <Accessibility className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />
+        <Accessibility className="h-[18px] w-[18px]" strokeWidth={1.75} aria-hidden="true" />
       </button>
 
       <ThemeToggle onResolvedChange={onThemeChange} />
@@ -192,7 +200,7 @@ export default function SearchBar({
       {/* Dropdown Results */}
       {showDropdown && (
         <div
-          id={compact ? 'search-listbox-mobile' : 'search-listbox-desktop'}
+          id={listboxId}
           role="listbox"
           aria-label="Resultados da busca"
           className="absolute left-2 right-2 top-[calc(100%+4px)] z-50 max-h-80 overflow-y-auto rounded-xl border p-2 app-panel custom-scroll"
@@ -212,6 +220,7 @@ export default function SearchBar({
                     return (
                       <div
                         key={place.id}
+                        id={`${listboxId}-opt-${idx}`}
                         role="option"
                         aria-selected={isHighlighted}
                         className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors duration-150 ${
@@ -231,7 +240,7 @@ export default function SearchBar({
                           className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                         >
                           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md app-subtle app-text-secondary">
-                            <MapPin className="h-4 w-4" strokeWidth={1.5} />
+                            <MapPin className="h-4 w-4" strokeWidth={1.75} />
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-medium">{place.label}</p>
@@ -251,7 +260,7 @@ export default function SearchBar({
                           className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-3 text-xs font-medium app-accent-bg transition-opacity duration-150 hover:opacity-90 cursor-pointer"
                         >
                           Ir
-                          <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                         </button>
                       </div>
                     );
@@ -268,6 +277,7 @@ export default function SearchBar({
                     return (
                       <button
                         key={line.cod}
+                        id={`${listboxId}-opt-${entryIdx}`}
                         type="button"
                         role="option"
                         aria-selected={isHighlighted}

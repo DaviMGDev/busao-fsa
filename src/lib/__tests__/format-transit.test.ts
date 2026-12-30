@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeRouteTiming,
   findNextScheduleDeparture,
   formatActiveBusCount,
   formatLivePrevBadge,
@@ -23,11 +24,19 @@ describe('formatTransitName', () => {
 
   it('preserves highways, Roman numerals and prepositions', () => {
     expect(formatTransitName('R. PAPA JOAO XXIII, 559 - BR-324')).toBe(
-      'R. Papa Joao XXIII, 559 - BR-324'
+      'R. Papa João XXIII, 559 - BR-324'
     );
     expect(formatTransitName('AV. GETULIO VARGAS (SAIDA)')).toBe(
-      'Av. Getulio Vargas (Saída)'
+      'Av. Getúlio Vargas (Saída)'
     );
+    expect(formatTransitName('ESTAÇÃO SHOPPING SENTIDO a. SENNA')).toBe(
+      'Estação Shopping Sentido A. Senna'
+    );
+    expect(formatTransitName('CASEB,')).toBe('Caseb');
+    expect(formatTransitName('Av. Transnordestina, 2660 - Parque Ipe, Feira de Santana')).toBe(
+      'Av. Transnordestina, 2660 - Parque Ipê'
+    );
+    expect(formatTransitName('OLHOS DAGUA')).toBe("Olhos d'Água");
     expect(formatTransitName('   ')).toBe('');
   });
 });
@@ -70,5 +79,50 @@ describe('formatMinutesHHMM & findNextScheduleDeparture', () => {
     expect(findNextScheduleDeparture(qros, 23 * 60, 2)).toBe('05:30');
     expect(findNextScheduleDeparture(qros, 8 * 60, 0)).toBe('20:00');
     expect(findNextScheduleDeparture([], 10 * 60, 1)).toBeNull();
+  });
+});
+
+describe('computeRouteTiming', () => {
+  it('recommends leaving just in time for scheduled departure >15 min away (SAÍDA 19:00 at 18:20)', () => {
+    const res = computeRouteTiming({
+      baseStartMin: 18 * 60 + 20,
+      initialWalkMin: 3,
+      restOfTripMinutes: 19,
+      transferWaitMinutes: 0,
+      hasBus: true,
+      scheduledDepartureHHMM: '19:00',
+    });
+    expect(res.isNextDay).toBe(false);
+    expect(res.estimatedDepartureTime).toBe('18:57'); // leave just in time to walk 3 min
+    expect(res.estimatedArrivalTime).toBe('19:19'); // 19:00 + 19
+    expect(res.totalMinutes).toBe(22); // 3 + 19 (no pointless 37-min curb wait)
+  });
+
+  it('shifts departure and arrival cleanly for next-day QRO fallback (05:50 at 18:20)', () => {
+    const res = computeRouteTiming({
+      baseStartMin: 18 * 60 + 20,
+      initialWalkMin: 3,
+      restOfTripMinutes: 19,
+      transferWaitMinutes: 0,
+      hasBus: true,
+      scheduledDepartureHHMM: '05:50',
+    });
+    expect(res.isNextDay).toBe(true);
+    expect(res.estimatedDepartureTime).toBe('05:47');
+    expect(res.estimatedArrivalTime).toBe('06:09');
+    expect(res.totalMinutes).toBe(22);
+  });
+
+  it('returns direct walk time without bus wait for walk-only routes', () => {
+    const res = computeRouteTiming({
+      baseStartMin: 18 * 60,
+      initialWalkMin: 12,
+      restOfTripMinutes: 0,
+      transferWaitMinutes: 0,
+      hasBus: false,
+    });
+    expect(res.totalMinutes).toBe(12);
+    expect(res.estimatedDepartureTime).toBe('18:00');
+    expect(res.estimatedArrivalTime).toBe('18:12');
   });
 });

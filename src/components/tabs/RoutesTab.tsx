@@ -1,23 +1,42 @@
 'use client';
 
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowUpDown,
   Bus,
+  ChevronDown,
   Clock,
   Crosshair,
   Footprints,
   Loader2,
   MapPin,
+  Radio,
   X,
 } from 'lucide-react';
 import { FSA_LANDMARKS, ROUTE_COLORS, formatDistance } from '@/lib/fsa-places';
 import { formatLivePrevBadge, formatTransitName } from '@/lib/format-transit';
+import {
+  type FareId,
+  formatBRL,
+  getFareById,
+  getVehicleImageSrc,
+  getVehicleLabel,
+  inferVehicleType,
+} from '@/lib/fares';
+import {
+  OCCUPANCY_META,
+  type OccupancyMap,
+  getActiveOccupancy,
+} from '@/lib/occupancy';
 import type { GeocodedPlace, PlannedRoute, RouteLegBus } from '@/lib/types';
+import FareBar from '../ui/FareBar';
 import { ErrorBanner, ListSkeleton } from '../ui/Feedback';
 import RoutePlate from '../ui/RoutePlate';
 
 type PlaceField = 'origin' | 'destination';
+type RouteSortMode = 'fastest' | 'least_walk' | 'direct';
 
 interface SelectedPlace {
   lat: number;
@@ -25,7 +44,7 @@ interface SelectedPlace {
   label: string;
 }
 
-interface RoutesTabProps {
+export interface RoutesTabProps {
   isDesktop?: boolean;
   onOpenMobilePicker?: (field: PlaceField) => void;
   originText: string;
@@ -54,6 +73,12 @@ interface RoutesTabProps {
   departAt: string;
   onDepartAtChange: (val: string) => void;
   onInspectStop?: (stop: { cod: number; nome: string; lat: number; lon: number }) => void;
+  fareId?: FareId;
+  onFareChange?: (id: FareId) => void;
+  occupancyReports?: OccupancyMap;
+  onOpenSchedules?: (codLinha: number | null, sgl: string) => void;
+  onTrackLine?: (codLinha: number | null, sgl: string) => void;
+  onBack?: () => void;
 }
 
 function landmarkToPlace(id: string): SelectedPlace {
@@ -68,7 +93,7 @@ const ROUTE_PRESETS: Array<{ label: string; o: SelectedPlace; d: SelectedPlace }
     d: landmarkToPlace('uefs'),
   },
   {
-    label: 'Term. Central → Boulevard',
+    label: 'Terminal Central → Boulevard',
     o: landmarkToPlace('terminal-central'),
     d: landmarkToPlace('boulevard'),
   },
@@ -77,6 +102,12 @@ const ROUTE_PRESETS: Array<{ label: string; o: SelectedPlace; d: SelectedPlace }
     o: landmarkToPlace('feiraguay'),
     d: landmarkToPlace('uefs'),
   },
+];
+
+const SORT_OPTIONS: Array<{ id: RouteSortMode; label: string }> = [
+  { id: 'fastest', label: 'Mais rápida' },
+  { id: 'least_walk', label: 'Menos caminhada' },
+  { id: 'direct', label: 'Sem baldeação' },
 ];
 
 export default function RoutesTab({
@@ -108,7 +139,26 @@ export default function RoutesTab({
   departAt,
   onDepartAtChange,
   onInspectStop,
+  fareId = 'cartao',
+  onFareChange,
+  occupancyReports,
+  onOpenSchedules,
+  onTrackLine,
+  onBack,
 }: RoutesTabProps) {
+  const [sortMode, setSortMode] = useState<RouteSortMode>('fastest');
+  const [expandedRouteId, setExpandedRouteId] = useState<string | null>(null);
+  const firstRouteKey = plannedRoutes[0]?.id ?? '';
+
+  // Start collapsed on mobile (fits 2–3 cards in half view) and expanded on desktop
+  useEffect(() => {
+    if (!firstRouteKey) {
+      setExpandedRouteId(null);
+      return;
+    }
+    setExpandedRouteId(isDesktop ? firstRouteKey : null);
+  }, [firstRouteKey, isDesktop]);
+
   const handleInputKeyDown = (field: PlaceField, e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       onActivePlaceFieldChange(null);
@@ -122,239 +172,388 @@ export default function RoutesTab({
   const showMobileCompactHeader =
     !isDesktop && (plannedRoutes.length > 0 || planningRoute || Boolean(routeError));
 
+  const { displayedRoutes, noDirectBusFound } = useMemo(() => {
+    if (plannedRoutes.length === 0) {
+      return { displayedRoutes: [] as PlannedRoute[], noDirectBusFound: false };
+    }
+
+    if (sortMode === 'least_walk') {
+      const sorted = [...plannedRoutes].sort(
+        (a, b) => a.totalWalkMeters - b.totalWalkMeters || a.totalMinutes - b.totalMinutes
+      );
+      return { displayedRoutes: sorted, noDirectBusFound: false };
+    }
+
+    if (sortMode === 'direct') {
+      const directBusCount = plannedRoutes.filter(
+        (r) => r.id !== 'walk-only' && r.transfers === 0 && r.legs.some((l) => l.type === 'bus')
+      ).length;
+      if (directBusCount === 0) {
+        const prioritized = [...plannedRoutes].sort(
+          (a, b) => a.transfers - b.transfers || a.totalMinutes - b.totalMinutes
+        );
+        return { displayedRoutes: prioritized, noDirectBusFound: true };
+      }
+      const filtered = plannedRoutes
+        .filter((r) => r.transfers === 0 || r.id === 'walk-only')
+        .sort((a, b) => a.totalMinutes - b.totalMinutes);
+      return { displayedRoutes: filtered, noDirectBusFound: false };
+    }
+
+    // default: 'fastest' ("Chega 1º")
+    const sorted = [...plannedRoutes].sort((a, b) => a.totalMinutes - b.totalMinutes);
+    return { displayedRoutes: sorted, noDirectBusFound: false };
+  }, [plannedRoutes, sortMode]);
+
+  const fastestBusMin = useMemo(() => {
+    const busDurations = plannedRoutes
+      .filter((r) => r.id !== 'walk-only' && r.legs.some((l) => l.type === 'bus'))
+      .map((r) => r.totalMinutes);
+    return busDurations.length > 0 ? Math.min(...busDurations) : null;
+  }, [plannedRoutes]);
+
+  const handleSortTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    e.preventDefault();
+    const lastIdx = SORT_OPTIONS.length - 1;
+    const nextIdx =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? lastIdx
+          : e.key === 'ArrowRight'
+            ? (idx + 1) % SORT_OPTIONS.length
+            : (idx - 1 + SORT_OPTIONS.length) % SORT_OPTIONS.length;
+    setSortMode(SORT_OPTIONS[nextIdx].id);
+    const parent = e.currentTarget.parentElement;
+    const tabs = parent?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    tabs?.[nextIdx]?.focus();
+  };
+
+  const activeFieldValue =
+    activePlaceField === 'origin'
+      ? originText.trim()
+      : activePlaceField === 'destination'
+        ? destText.trim()
+        : '';
+  const showDesktopInputHint =
+    isDesktop &&
+    Boolean(activePlaceField) &&
+    activeFieldValue.length > 0 &&
+    !(activePlaceField === 'origin' && activeFieldValue === 'Minha localização');
+
+  const activeFare = getFareById(fareId);
+
   return (
-    <div className="flex flex-col gap-4 p-3">
-      {/* Mobile Compact Route Header when results are displayed */}
+    <div className="flex flex-col gap-3 p-3">
+      {/* Mobile Compact Route Header when results are displayed (external boxed Back button!) */}
       {showMobileCompactHeader ? (
-        <div className="flex items-center gap-2 rounded-xl border app-border app-subtle p-1.5">
+        <div className="flex items-center gap-2">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Voltar"
+              className="flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border app-border app-card app-text-primary shadow-xs transition-colors duration-150 app-hover cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenMobilePicker?.('destination')}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors duration-150 app-hover cursor-pointer"
+            className="flex h-10 min-h-[40px] min-w-0 flex-1 items-center gap-1.5 rounded-xl border app-border app-subtle px-3 text-left transition-colors duration-150 app-hover cursor-pointer"
             aria-label="Editar origem ou destino da rota"
           >
             <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-            <span className="truncate text-xs font-medium">
-              {originText || 'Origem'}
-            </span>
-            <ArrowRight className="h-3.5 w-3.5 shrink-0 app-text-muted" strokeWidth={1.5} />
-            <span className="truncate text-xs font-medium">
-              {destText || 'Destino'}
-            </span>
+            <span className="truncate text-xs font-medium">{originText || 'Origem'}</span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 app-text-muted" strokeWidth={1.75} />
+            <span className="truncate text-xs font-medium">{destText || 'Destino'}</span>
           </button>
           <button
             type="button"
             onClick={onSwapEndpoints}
             aria-label="Inverter origem e destino"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border app-border app-card app-text-secondary transition-colors duration-150 app-hover cursor-pointer"
+            className="flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border app-border app-card app-text-secondary transition-colors duration-150 app-hover cursor-pointer"
           >
-            <ArrowUpDown className="h-4 w-4" strokeWidth={1.5} />
+            <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
       ) : !isDesktop ? (
-        <div className="relative rounded-xl app-subtle p-2">
-          <div className="flex flex-col gap-2 pr-11">
+        <div className="flex items-start gap-2">
+          {onBack && (
             <button
               type="button"
-              onClick={() => onOpenMobilePicker?.('origin')}
-              className="flex h-11 items-center gap-2 rounded-lg border app-border app-card px-3 text-left text-sm cursor-pointer"
+              onClick={onBack}
+              aria-label="Voltar"
+              className="flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border app-border app-card app-text-primary shadow-xs transition-colors duration-150 app-hover cursor-pointer"
             >
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-              <span className={`truncate ${originText ? '' : 'app-text-muted'}`}>
-                {originText || 'Origem'}
-              </span>
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
             </button>
+          )}
+          <div className="relative min-w-0 flex-1 rounded-xl border app-border app-subtle p-2">
+            <div className="flex flex-col gap-2 pr-12">
+              <button
+                type="button"
+                onClick={() => onOpenMobilePicker?.('origin')}
+                className="flex h-11 items-center gap-2.5 rounded-xl border app-border app-card px-3 text-left text-sm transition-colors duration-150 hover:border-[var(--accent)] cursor-pointer"
+              >
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+                <span className={`truncate ${originText ? 'font-medium' : 'app-text-muted'}`}>
+                  {originText || 'Origem'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenMobilePicker?.('destination')}
+                className="flex h-11 items-center gap-2.5 rounded-xl border app-border app-card px-3 text-left text-sm transition-colors duration-150 hover:border-[var(--accent)] cursor-pointer"
+              >
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--amber)]" aria-hidden="true" />
+                <span className={`truncate ${destText ? 'font-medium' : 'app-text-muted'}`}>
+                  {destText || 'Para onde ir?'}
+                </span>
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => onOpenMobilePicker?.('destination')}
-              className="flex h-11 items-center gap-2 rounded-lg border app-border app-card px-3 text-left text-sm cursor-pointer"
+              onClick={onSwapEndpoints}
+              aria-label="Inverter origem e destino"
+              className="absolute right-2 top-1/2 flex h-10 w-10 min-h-[40px] min-w-[40px] -translate-y-1/2 items-center justify-center rounded-xl border app-border app-card app-text-secondary transition-colors duration-150 app-hover cursor-pointer"
             >
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600" aria-hidden="true" />
-              <span className={`truncate ${destText ? '' : 'app-text-muted'}`}>
-                {destText || 'Para onde?'}
-              </span>
+              <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} />
             </button>
           </div>
+        </div>
+      ) : (
+        /* Desktop Inline Planner Inputs Card */
+        <div className="relative rounded-xl border app-border app-subtle p-2">
+          <div className="flex flex-col gap-2 pr-12">
+            {/* Origin */}
+            <div className="relative flex items-center gap-2 rounded-xl border app-border app-card px-2.5 transition-colors duration-150 focus-within:border-[var(--accent)]">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--accent)]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={originText}
+                onChange={(e) => onOriginTextChange(e.target.value)}
+                onFocus={() => onActivePlaceFieldChange('origin')}
+                onBlur={() => setTimeout(() => onActivePlaceFieldChange(null), 180)}
+                onKeyDown={(e) => handleInputKeyDown('origin', e)}
+                placeholder="Origem"
+                aria-label="Endereço ou local de origem"
+                className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
+              />
+              {originText && (
+                <button
+                  type="button"
+                  onClick={onClearOrigin}
+                  aria-label="Limpar origem"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl app-text-muted transition-colors duration-150 hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onUseGpsForOrigin}
+                title="Usar meu GPS como origem"
+                aria-label="Usar meu GPS como origem"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <Crosshair className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartPickOnMap('origin')}
+                title="Escolher origem no mapa"
+                aria-label="Escolher origem no mapa"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <MapPin className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            {/* Destination */}
+            <div className="relative flex items-center gap-2 rounded-xl border app-border app-card px-2.5 transition-colors duration-150 focus-within:border-[var(--accent)]">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--amber)]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={destText}
+                onChange={(e) => onDestTextChange(e.target.value)}
+                onFocus={() => onActivePlaceFieldChange('destination')}
+                onBlur={() => setTimeout(() => onActivePlaceFieldChange(null), 180)}
+                onKeyDown={(e) => handleInputKeyDown('destination', e)}
+                placeholder="Destino"
+                aria-label="Endereço ou local de destino"
+                className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
+              />
+              {destText && (
+                <button
+                  type="button"
+                  onClick={onClearDest}
+                  aria-label="Limpar destino"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl app-text-muted transition-colors duration-150 hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onStartPickOnMap('destination')}
+                title="Escolher destino no mapa"
+                aria-label="Escolher destino no mapa"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <MapPin className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+
+          {/* Swap Button */}
           <button
             type="button"
             onClick={onSwapEndpoints}
             aria-label="Inverter origem e destino"
-            className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg border app-border app-card app-text-secondary cursor-pointer"
+            title="Inverter origem e destino"
+            className="absolute right-2 top-1/2 flex h-10 w-10 min-h-[40px] min-w-[40px] -translate-y-1/2 items-center justify-center rounded-xl border app-border app-card app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <ArrowUpDown className="h-4 w-4" strokeWidth={1.5} />
+            <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} />
           </button>
+
+          {/* Subtle hint when user typed in desktop input without picking */}
+          {showDesktopInputHint && (
+            <p className="mt-1.5 px-1 text-[11px] app-text-muted">
+              Escolha um local da lista abaixo ou no mapa
+            </p>
+          )}
+
+          {/* Suggestions Dropdown */}
+          {activePlaceField && (
+            <div className="mt-2 max-h-52 overflow-y-auto rounded-xl border app-border app-card p-1 custom-scroll">
+              {loadingSuggestions ? (
+                <div className="flex items-center justify-center gap-2 py-3 text-xs app-text-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                  Buscando locais em Feira de Santana
+                </div>
+              ) : placeSuggestions.length === 0 ? (
+                <p className="px-3 py-2 text-xs app-text-muted">
+                  Nenhum local encontrado. Tente outro nome ou escolha no mapa
+                </p>
+              ) : (
+                placeSuggestions.map((place) => (
+                  <button
+                    key={place.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onPickSuggestion(activePlaceField, place)}
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left transition-colors duration-150 app-hover cursor-pointer"
+                  >
+                    <MapPin
+                      className={`h-4 w-4 shrink-0 ${
+                        place.source === 'landmark' ? 'app-accent-text' : 'app-text-muted'
+                      }`}
+                      strokeWidth={1.75}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-medium">{place.label}</p>
+                      <p className="truncate text-xs app-text-muted">{place.subtitle}</p>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
         </div>
-      ) : (
-        /* Desktop Inline Planner Inputs Card */
-        <div className="relative rounded-xl app-subtle p-2">
-        <div className="flex flex-col gap-2 pr-11">
-          {/* Origin */}
-          <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5 transition-colors duration-150 focus-within:border-[var(--accent)]">
-            <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--accent)]"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={originText}
-              onChange={(e) => onOriginTextChange(e.target.value)}
-              onFocus={() => onActivePlaceFieldChange('origin')}
-              onBlur={() => setTimeout(() => onActivePlaceFieldChange(null), 180)}
-              onKeyDown={(e) => handleInputKeyDown('origin', e)}
-              placeholder="Origem"
-              aria-label="Endereço ou local de origem"
-              className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
-            />
-            {originText && (
-              <button
-                type="button"
-                onClick={onClearOrigin}
-                aria-label="Limpar origem"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md app-text-muted transition-colors duration-150 hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onUseGpsForOrigin}
-              title="Usar meu GPS como origem"
-              aria-label="Usar meu GPS como origem"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <Crosshair className="h-4 w-4" strokeWidth={1.5} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onStartPickOnMap('origin')}
-              title="Escolher origem no mapa"
-              aria-label="Escolher origem no mapa"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <MapPin className="h-4 w-4" strokeWidth={1.5} />
-            </button>
-          </div>
-
-          {/* Destination */}
-          <div className="relative flex items-center gap-2 rounded-lg border app-border app-card px-2.5 transition-colors duration-150 focus-within:border-[var(--accent)]">
-            <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={destText}
-              onChange={(e) => onDestTextChange(e.target.value)}
-              onFocus={() => onActivePlaceFieldChange('destination')}
-              onBlur={() => setTimeout(() => onActivePlaceFieldChange(null), 180)}
-              onKeyDown={(e) => handleInputKeyDown('destination', e)}
-              placeholder="Destino"
-              aria-label="Endereço ou local de destino"
-              className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
-            />
-            {destText && (
-              <button
-                type="button"
-                onClick={onClearDest}
-                aria-label="Limpar destino"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md app-text-muted transition-colors duration-150 hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onStartPickOnMap('destination')}
-              title="Escolher destino no mapa"
-              aria-label="Escolher destino no mapa"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <MapPin className="h-4 w-4" strokeWidth={1.5} />
-            </button>
-          </div>
-        </div>
-
-        {/* Swap Button */}
-        <button
-          type="button"
-          onClick={onSwapEndpoints}
-          aria-label="Inverter origem e destino"
-          title="Inverter origem e destino"
-          className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg border app-border app-card app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
-        >
-          <ArrowUpDown className="h-4 w-4" strokeWidth={1.5} />
-        </button>
-
-        {/* Suggestions Dropdown */}
-        {activePlaceField && (
-          <div className="mt-2 max-h-52 overflow-y-auto rounded-lg border app-border app-card p-1 custom-scroll">
-            {loadingSuggestions ? (
-              <div className="flex items-center justify-center gap-2 py-3 text-xs app-text-muted">
-                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
-                Buscando locais em Feira de Santana
-              </div>
-            ) : placeSuggestions.length === 0 ? (
-              <p className="px-3 py-2 text-xs app-text-muted">
-                Nenhum local encontrado. Tente outro nome ou escolha no mapa
-              </p>
-            ) : (
-              placeSuggestions.map((place) => (
-                <button
-                  key={place.id}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => onPickSuggestion(activePlaceField, place)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left transition-colors duration-150 app-hover cursor-pointer"
-                >
-                  <MapPin
-                    className={`h-4 w-4 shrink-0 ${
-                      place.source === 'landmark' ? 'app-accent-text' : 'app-text-muted'
-                    }`}
-                    strokeWidth={1.5}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium">{place.label}</p>
-                    <p className="truncate text-xs app-text-muted">{place.subtitle}</p>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        )}
-      </div>
       )}
 
-      {/* Departure Time Selector (Sair agora / Sair às HH:MM) */}
-      <div className="flex items-center gap-2">
-        <Clock className="h-4 w-4 shrink-0 app-text-muted" strokeWidth={1.5} aria-hidden="true" />
-        <button
-          type="button"
-          onClick={() => onDepartAtChange('')}
-          aria-pressed={!departAt}
-          className={`min-h-[32px] rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
-            !departAt
-              ? 'border-transparent app-accent-bg'
-              : 'app-border app-subtle app-text-secondary app-hover'
-          }`}
+      {/* Sort Bar — ALL 3 options ALWAYS visible, zero horizontal hiding */}
+      {plannedRoutes.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Ordenar opções de rota"
+          className="grid grid-cols-3 gap-1 rounded-xl border app-border app-subtle p-1"
         >
-          Sair agora
-        </button>
-        <label
-          className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
-            departAt
-              ? 'border-[var(--accent)] app-accent-soft'
-              : 'app-border app-subtle app-text-secondary app-hover'
-          }`}
-        >
-          <span>Sair às</span>
-          <input
-            type="time"
-            value={departAt}
-            onChange={(e) => onDepartAtChange(e.target.value)}
-            aria-label="Horário de saída"
-            className="font-signage w-[64px] bg-transparent text-xs outline-none"
-          />
-        </label>
+          {SORT_OPTIONS.map((opt, idx) => {
+            const active = sortMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                tabIndex={active ? 0 : -1}
+                aria-selected={active}
+                onClick={() => setSortMode(opt.id)}
+                onKeyDown={(e) => handleSortTabKeyDown(e, idx)}
+                className={`flex min-h-[36px] items-center justify-center rounded-lg px-1.5 text-center text-[11px] font-medium leading-tight transition-colors duration-150 sm:text-xs cursor-pointer ${
+                  active
+                    ? 'app-card text-[var(--accent)] shadow-xs font-semibold'
+                    : 'app-text-secondary hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Departure Time + Count + Limpar on ONE clean visible row (no overflow!) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onDepartAtChange('')}
+            aria-pressed={!departAt}
+            className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
+              !departAt
+                ? 'border-transparent app-accent-bg'
+                : 'app-border app-subtle app-text-secondary app-hover'
+            }`}
+          >
+            <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            Agora
+          </button>
+          <label
+            className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
+              departAt
+                ? 'border-[var(--accent)] app-accent-soft'
+                : 'app-border app-subtle app-text-secondary app-hover'
+            }`}
+          >
+            <span>Às</span>
+            <input
+              type="time"
+              value={departAt}
+              onChange={(e) => onDepartAtChange(e.target.value)}
+              aria-label="Horário de saída"
+              className="font-signage w-[60px] bg-transparent text-xs outline-none"
+            />
+          </label>
+        </div>
+
+        {(plannedRoutes.length > 0 || originText || destText) && (
+          <div className="flex items-center gap-2 text-xs">
+            {plannedRoutes.length > 0 && (
+              <span className="font-signage app-text-muted">
+                {displayedRoutes.length} {displayedRoutes.length === 1 ? 'opção' : 'opções'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onClearAll}
+              className="inline-flex min-h-[34px] items-center rounded-xl border app-border app-subtle px-2.5 font-medium app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Limpar
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Empty State Presets */}
@@ -367,14 +566,15 @@ export default function RoutesTab({
                 key={preset.label}
                 type="button"
                 onClick={() => onSelectPreset(preset.o, preset.d)}
-                className="min-h-[36px] rounded-lg border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 hover:border-[var(--accent)] cursor-pointer"
+                className="min-h-[36px] rounded-xl border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 hover:border-[var(--accent)] cursor-pointer"
               >
                 {preset.label}
               </button>
             ))}
           </div>
           <p className="px-0.5 text-xs app-text-muted">
-            Rotas calculadas a partir das paradas oficiais de Feira de Santana. Tempos a bordo são estimados
+            Rotas calculadas a partir das paradas oficiais de Feira de Santana. Tempos a bordo são
+            estimados.
           </p>
         </div>
       )}
@@ -385,33 +585,22 @@ export default function RoutesTab({
 
       {/* Route Options */}
       {plannedRoutes.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between px-0.5">
-            <h3 className="text-xs font-medium app-text-muted">
-              Melhores opções ({plannedRoutes.length})
-            </h3>
-            <button
-              type="button"
-              onClick={onClearAll}
-              className="text-xs font-medium app-accent-text hover:underline cursor-pointer"
-            >
-              Limpar
-            </button>
-          </div>
+        <div className="flex flex-col gap-2 md:gap-2.5">
+          {noDirectBusFound && (
+            <p className="rounded-lg border app-border app-amber-soft px-2.5 py-1.5 text-xs">
+              Sem linha direta neste trecho — exibindo opções com baldeação.
+            </p>
+          )}
 
-          {(() => {
-            const busDurations = plannedRoutes
-              .filter((r) => r.id !== 'walk-only' && r.legs.some((l) => l.type === 'bus'))
-              .map((r) => r.totalMinutes);
-            const fastestBusMin = busDurations.length > 0 ? Math.min(...busDurations) : null;
-
-            return plannedRoutes.map((route) => {
+          {displayedRoutes.map((route) => {
             const isSelected = route.id === selectedRouteId;
+            const isExpanded = route.id === expandedRouteId;
             const firstBus = route.legs.find((l): l is RouteLegBus => l.type === 'bus');
             const isWalkOnly = route.id === 'walk-only' || !firstBus;
             const isFasterOnFoot =
               isWalkOnly && fastestBusMin !== null && route.totalMinutes < fastestBusMin;
             const walkSavingsMin = isFasterOnFoot ? fastestBusMin - route.totalMinutes : 0;
+
             const busBadgeLabel = firstBus
               ? firstBus.liveWaitMinutes !== null && firstBus.liveWaitMinutes !== undefined
                 ? firstBus.liveWaitMinutes === 0
@@ -424,81 +613,118 @@ export default function RoutesTab({
                     : null
               : null;
             const isLiveBadge = Boolean(firstBus && firstBus.departureSource === 'live');
+
+            const vehicleKind = firstBus ? inferVehicleType(firstBus.sgl, firstBus.nom) : null;
+            const activeOcc =
+              firstBus && occupancyReports
+                ? getActiveOccupancy(occupancyReports, firstBus.sgl)
+                : null;
+            const occMeta = activeOcc ? OCCUPANCY_META[activeOcc.level] : null;
+
             return (
               <div
                 key={route.id}
                 className={`rounded-xl border transition-colors duration-150 ${
                   isSelected
-                    ? 'border-[var(--accent)] app-card'
-                    : 'app-border app-card opacity-90 hover:opacity-100'
+                    ? 'border-[var(--accent)] app-card shadow-xs'
+                    : 'app-border app-card opacity-95 hover:opacity-100'
                 }`}
               >
                 <button
                   type="button"
-                  onClick={() => onSelectRoute(route.id)}
-                  className="flex w-full flex-col gap-2 p-3 text-left cursor-pointer"
+                  aria-expanded={isExpanded}
+                  onClick={() => {
+                    onSelectRoute(route.id);
+                    setExpandedRouteId((prev) => (prev === route.id ? null : route.id));
+                  }}
+                  className="flex w-full flex-col gap-1.5 p-2.5 text-left md:gap-2 md:p-3 cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-signage text-lg font-semibold leading-none">
-                        {route.totalMinutes} min
-                      </span>
-                      <span
-                        className={`rounded-md px-2 py-0.5 text-xs font-medium ${
-                          isWalkOnly
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-signage text-lg font-semibold leading-none">
+                          {route.totalMinutes} min
+                        </span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-xs font-medium ${
+                            isWalkOnly
+                              ? isFasterOnFoot
+                                ? 'app-badge-direct'
+                                : 'app-walk-pill'
+                              : route.transfers === 0
+                                ? 'app-badge-direct'
+                                : 'app-badge-transfer'
+                          }`}
+                        >
+                          {isWalkOnly
                             ? isFasterOnFoot
-                              ? 'app-badge-direct'
-                              : 'app-walk-pill'
+                              ? 'Mais rápido a pé'
+                              : 'A pé'
                             : route.transfers === 0
-                              ? 'app-badge-direct'
-                              : 'app-badge-transfer'
-                        }`}
-                      >
-                        {isWalkOnly
-                          ? isFasterOnFoot
-                            ? 'Mais rápido a pé'
-                            : 'A pé'
-                          : route.transfers === 0
-                            ? 'Direta'
-                            : '1 baldeação'}
+                              ? 'Direta'
+                              : '1 baldeação'}
+                        </span>
+                        {occMeta && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-none ${occMeta.badgeClass}`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${occMeta.dotClass}`}
+                              aria-hidden="true"
+                            />
+                            {occMeta.shortLabel}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Time range + next bus / walk savings */}
+                      {(route.estimatedDepartureTime || busBadgeLabel || walkSavingsMin > 0) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {route.estimatedDepartureTime && route.estimatedArrivalTime && (
+                            <span className="font-signage text-xs app-text-secondary">
+                              {route.estimatedDepartureTime} → {route.estimatedArrivalTime}
+                            </span>
+                          )}
+                          {walkSavingsMin > 0 ? (
+                            <span className="font-signage rounded-md px-2 py-0.5 text-[11px] font-medium app-badge-direct">
+                              Economiza {walkSavingsMin} min vs ônibus
+                            </span>
+                          ) : (
+                            busBadgeLabel && (
+                              <span
+                                className={`font-signage rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                                  isLiveBadge ? 'app-badge-direct' : 'app-badge-warn'
+                                }`}
+                              >
+                                {busBadgeLabel}
+                              </span>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right side: Bus render thumbnail (bus routes) + walk distance */}
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      {!isWalkOnly && vehicleKind && (
+                        <div className="bus-render-frame overflow-hidden rounded-lg p-1">
+                          <img
+                            src={getVehicleImageSrc(vehicleKind)}
+                            alt={getVehicleLabel(vehicleKind)}
+                            className="bus-render-img h-7 w-12"
+                          />
+                        </div>
+                      )}
+                      <span className="font-signage flex items-center gap-1 text-xs app-text-muted">
+                        <Footprints className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        {formatDistance(route.totalWalkMeters)}
                       </span>
                     </div>
-                    <span className="font-signage flex items-center gap-1 text-xs app-text-muted">
-                      <Footprints className="h-4 w-4" strokeWidth={1.5} />
-                      {formatDistance(route.totalWalkMeters)}
-                    </span>
                   </div>
 
-                  {/* Estimated time range + immediate next bus departure or walk savings */}
-                  {(route.estimatedDepartureTime || busBadgeLabel || walkSavingsMin > 0) && (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      {route.estimatedDepartureTime && route.estimatedArrivalTime ? (
-                        <span className="font-signage text-xs app-text-secondary">
-                          {route.estimatedDepartureTime} → {route.estimatedArrivalTime}
-                        </span>
-                      ) : (
-                        <span />
-                      )}
-                      {walkSavingsMin > 0 ? (
-                        <span className="font-signage rounded-md px-2 py-0.5 text-xs font-medium app-badge-direct">
-                          Economiza {walkSavingsMin} min vs ônibus
-                        </span>
-                      ) : (
-                        busBadgeLabel && (
-                          <span
-                            className={`font-signage rounded-md px-2 py-0.5 text-xs font-medium ${
-                              isLiveBadge ? 'app-badge-direct' : 'app-badge-warn'
-                            }`}
-                          >
-                            {busBadgeLabel}
-                          </span>
-                        )
-                      )}
-                    </div>
-                  )}
-
-                  {/* Summary Legs Row */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Summary Legs Row + Collapse Chevron */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                     {(() => {
                       let busIdx = 0;
                       return route.legs.map((leg, i) => {
@@ -511,13 +737,13 @@ export default function RoutesTab({
                             {i > 0 && (
                               <ArrowRight
                                 className="h-3 w-3 app-text-muted"
-                                strokeWidth={1.5}
+                                strokeWidth={1.75}
                                 aria-hidden="true"
                               />
                             )}
                             {leg.type === 'walk' ? (
                               <span className="font-signage inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium app-walk-pill">
-                                <Footprints className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                <Footprints className="h-3.5 w-3.5" strokeWidth={1.75} />
                                 {leg.durationMinutes} min
                               </span>
                             ) : (
@@ -525,18 +751,26 @@ export default function RoutesTab({
                                 sigla={leg.sgl}
                                 variant="colored"
                                 color={color}
-                                icon={<Bus className="h-3.5 w-3.5" strokeWidth={1.5} />}
+                                icon={<Bus className="h-3.5 w-3.5" strokeWidth={1.75} />}
                               />
                             )}
                           </span>
                         );
                       });
                     })()}
+                    </div>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 app-text-muted transition-transform duration-150 ${
+                        isExpanded ? 'rotate-180' : ''
+                      }`}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                   </div>
                 </button>
 
                 {/* Expanded Vertical Transit Stepper */}
-                {isSelected && (
+                {isExpanded && (
                   <div className="border-t app-border px-3 py-3">
                     {(() => {
                       let busIdx = 0;
@@ -553,14 +787,14 @@ export default function RoutesTab({
                                 <div className="flex flex-col items-center">
                                   {leg.type === 'walk' ? (
                                     <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md app-walk-pill">
-                                      <Footprints className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                      <Footprints className="h-3.5 w-3.5" strokeWidth={1.75} />
                                     </span>
                                   ) : (
                                     <span
                                       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white"
                                       style={{ backgroundColor: busColor }}
                                     >
-                                      <Bus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                      <Bus className="h-3.5 w-3.5" strokeWidth={1.75} />
                                     </span>
                                   )}
                                   {!isLast &&
@@ -608,7 +842,7 @@ export default function RoutesTab({
                                         <span className="font-signage text-xs font-medium">
                                           ~{leg.estimatedMinutes} min · {leg.stopCount} paradas
                                         </span>
-                                        {leg.livePrevText && (
+                                        {leg.livePrevText && leg !== firstBus && (
                                           <span className="font-signage rounded-md px-2 py-0.5 text-xs font-medium app-badge-direct">
                                             {formatLivePrevBadge(leg.livePrevText)}
                                           </span>
@@ -640,12 +874,56 @@ export default function RoutesTab({
                         </ol>
                       );
                     })()}
+
+                    {/* Stepper Action Footer for Bus Routes */}
+                    {!isWalkOnly && firstBus && (
+                      <div className="mt-2.5 flex flex-col gap-2 border-t app-border pt-2.5">
+                        {(onOpenSchedules || onTrackLine) && (
+                          <div className="flex items-center gap-2">
+                            {onOpenSchedules && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenSchedules(firstBus.codLinha, firstBus.sgl)}
+                                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border app-border app-subtle px-3 text-xs font-medium transition-colors duration-150 app-hover cursor-pointer"
+                              >
+                                <Clock className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                Horários
+                              </button>
+                            )}
+                            {onTrackLine && (
+                              <button
+                                type="button"
+                                onClick={() => onTrackLine(firstBus.codLinha, firstBus.sgl)}
+                                className="inline-flex min-h-[40px] flex-[1.6] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold app-accent-bg transition-opacity duration-150 hover:opacity-95 cursor-pointer"
+                              >
+                                <Radio className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                Ver ônibus ao vivo
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {onFareChange ? (
+                          <div className="flex items-center justify-start pt-0.5">
+                            <FareBar fareId={fareId} onFareChange={onFareChange} mode="cycle" />
+                          </div>
+                        ) : (
+                          <p className="px-1.5 text-[11px] app-text-muted">
+                            Tarifa unitária (ref.):{' '}
+                            <span className="font-medium app-text-secondary">
+                              {activeFare.shortLabel}
+                            </span>{' '}
+                            <span className="font-signage font-semibold text-[var(--text-primary)]">
+                              {formatBRL(activeFare.value)}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             );
-          });
-          })()}
+          })}
         </div>
       )}
     </div>

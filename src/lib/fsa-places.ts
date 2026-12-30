@@ -68,10 +68,10 @@ export const FSA_LANDMARKS: FsaLandmark[] = [
 ];
 
 export const ROUTE_COLORS = [
-  '#047857', // transit green
-  '#1d4ed8', // cobalt
-  '#b45309', // ochre
+  '#1d4ed8', // cobalt (Sinalização Baiana Moderna)
+  '#d97706', // terminal amber
   '#0f766e', // deep teal
+  '#4338ca', // indigo
 ];
 
 export function haversineMeters(
@@ -97,4 +97,10 @@ export function formatDistance(meters?: number): string {
   if (meters === undefined || Number.isNaN(meters)) return '';
   if (meters < 1000) return `${meters} m`;
   return `${(meters / 1000).toFixed(1).replace('.', ',')} km`;
+}
+
+export const WALK_SPEED_M_PER_MIN = 75; // ~4.5 km/h
+
+export function estimateWalkMinutes(distanceMeters: number): number {
+  return Math.max(1, Math.round(distanceMeters / WALK_SPEED_M_PER_MIN));
 }

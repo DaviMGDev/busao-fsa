@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import {
+  computeRouteTiming,
   findNextScheduleDeparture,
   formatMinutesHHMM,
   getCurrentBahiaMinutes,
@@ -66,8 +67,15 @@ async function enrichRoute(
   });
 
   const initialWalkMin = legs[0]?.type === 'walk' ? legs[0].durationMinutes : 0;
-  let waitMinutes = firstBus ? 6 : 0;
+  const restOfTripMinutes = legs
+    .slice(legs[0]?.type === 'walk' ? 1 : 0)
+    .reduce(
+      (sum, l) => sum + (l.type === 'walk' ? l.durationMinutes : l.estimatedMinutes),
+      0
+    );
   let matchedLive = false;
+  let liveWaitMinutes: number | null = null;
+  let scheduledDepartureHHMM: string | null = null;
 
   if (!isScheduledMode && firstBus && firstBusIdx >= 0 && liveResult) {
     const targetSgl = normSigla(firstBus.sgl);
@@ -89,7 +97,9 @@ async function enrichRoute(
         departureSource: 'live',
       };
       if (first.minutes !== null) {
-        waitMinutes = first.minutes;
+        liveWaitMinutes = first.minutes;
+      } else if (first.departureTime) {
+        scheduledDepartureHHMM = first.departureTime;
       }
       matchedLive = true;
     }
@@ -102,13 +112,7 @@ async function enrichRoute(
       const arrivalAtStop = baseStartMin + initialWalkMin;
       const nextDep = findNextScheduleDeparture(timetable.qros, arrivalAtStop);
       if (nextDep) {
-        const depMin = parseHHMM(nextDep);
-        if (depMin !== null) {
-          let diff = depMin - arrivalAtStop;
-          if (diff < 0) diff += 1440;
-          // Clamp overnight gaps so total trip duration remains readable
-          waitMinutes = Math.max(2, Math.min(45, diff));
-        }
+        scheduledDepartureHHMM = nextDep;
         legs[firstBusIdx] = {
           ...(legs[firstBusIdx] as RouteLegBus),
           nextDepartureTime: nextDep,
@@ -119,21 +123,23 @@ async function enrichRoute(
   }
 
   const transferWait = route.transfers * 7;
-  const totalMinutes =
-    waitMinutes +
-    transferWait +
-    legs.reduce(
-      (sum, l) => sum + (l.type === 'walk' ? l.durationMinutes : l.estimatedMinutes),
-      0
-    );
+  const timing = computeRouteTiming({
+    baseStartMin,
+    initialWalkMin,
+    restOfTripMinutes,
+    transferWaitMinutes: transferWait,
+    hasBus: Boolean(firstBus),
+    liveWaitMinutes,
+    scheduledDepartureHHMM,
+  });
 
   return {
     ...route,
     legs,
     totalWalkMeters: Math.round(totalWalkMeters),
-    totalMinutes,
-    estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
-    estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
+    totalMinutes: timing.totalMinutes,
+    estimatedDepartureTime: timing.estimatedDepartureTime,
+    estimatedArrivalTime: timing.estimatedArrivalTime,
   };
 }
 

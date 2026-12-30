@@ -31,8 +31,12 @@ export interface BusMapProps {
   plannedRoute: PlannedRoute | null;
   routeOrigin: { lat: number; lon: number; label?: string } | null;
   routeDestination: { lat: number; lon: number; label?: string } | null;
+  selectedLandmark?: { lat: number; lon: number; label: string } | null;
   pickMode: 'origin' | 'destination' | null;
   sheetSnap?: 'closed' | 'half' | 'full';
+  bottomNavVisible?: boolean;
+  subViewActive?: boolean;
+  hasLivePill?: boolean;
   flyTarget: MapFlyTarget | null;
   fitNonce: number;
   onStopClick: (stop: BusStop) => void;
