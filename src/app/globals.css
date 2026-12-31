@@ -462,6 +462,7 @@ a:focus-visible {
 .custom-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-gutter: stable;
 }
 
 @media (max-width: 767px) {
