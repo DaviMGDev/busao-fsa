@@ -258,6 +258,7 @@ export interface RouteTimingInput {
 export interface RouteTimingResult {
   totalMinutes: number;
   waitMinutes: number;
+  minutesUntilDeparture: number | null;
   estimatedDepartureTime: string;
   estimatedArrivalTime: string;
   isNextDay: boolean;
@@ -279,6 +280,7 @@ export function computeRouteTiming({
     return {
       totalMinutes,
       waitMinutes: 0,
+      minutesUntilDeparture: 0,
       estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
       estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
       isNextDay: false,
@@ -292,6 +294,7 @@ export function computeRouteTiming({
     return {
       totalMinutes: Math.max(1, Math.round(totalMinutes)),
       waitMinutes,
+      minutesUntilDeparture: waitMinutes,
       estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
       estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
       isNextDay: false,
@@ -305,6 +308,8 @@ export function computeRouteTiming({
       const arrivalAtStop = baseStartMin + initialWalkMin;
       let diff = depMin - arrivalAtStop;
       if (diff < 0) diff += 1440;
+      let minutesUntilDep = depMin - baseStartMin;
+      if (minutesUntilDep < 0) minutesUntilDep += 1440;
 
       // Departure is far away (> 15 min wait): recommend leaving just in time instead of waiting at the curb
       if (diff > 15) {
@@ -312,6 +317,7 @@ export function computeRouteTiming({
         return {
           totalMinutes: Math.max(1, Math.round(totalMinutes)),
           waitMinutes: 0,
+          minutesUntilDeparture: minutesUntilDep,
           estimatedDepartureTime: formatMinutesHHMM(depMin - initialWalkMin),
           estimatedArrivalTime: formatMinutesHHMM(depMin + restOfTripMinutes + transferWaitMinutes),
           isNextDay: diff > MAX_WAIT_BEFORE_NEXT_DAY_MIN,
@@ -323,6 +329,7 @@ export function computeRouteTiming({
       return {
         totalMinutes: Math.max(1, Math.round(totalMinutes)),
         waitMinutes,
+        minutesUntilDeparture: minutesUntilDep,
         estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
         estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
         isNextDay: false,
@@ -336,6 +343,7 @@ export function computeRouteTiming({
   return {
     totalMinutes: Math.max(1, Math.round(totalMinutes)),
     waitMinutes,
+    minutesUntilDeparture: null,
     estimatedDepartureTime: formatMinutesHHMM(baseStartMin),
     estimatedArrivalTime: formatMinutesHHMM(baseStartMin + totalMinutes),
     isNextDay: false,

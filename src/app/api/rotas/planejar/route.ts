@@ -32,10 +32,15 @@ async function enrichRoute(
     .map((l, idx) => (l.type === 'walk' ? idx : -1))
     .filter((i) => i >= 0);
 
-  const firstBusIdx = route.legs.findIndex((l) => l.type === 'bus');
+  const busIndices = route.legs
+    .map((l, idx) => (l.type === 'bus' ? idx : -1))
+    .filter((i) => i >= 0);
+  const firstBusIdx = busIndices[0] ?? -1;
   const firstBus = firstBusIdx >= 0 ? (route.legs[firstBusIdx] as RouteLegBus) : undefined;
+  const secondBusIdx = busIndices[1] ?? -1;
+  const secondBus = secondBusIdx >= 0 ? (route.legs[secondBusIdx] as RouteLegBus) : undefined;
 
-  const [walkResults, liveResult] = await Promise.all([
+  const [walkResults, liveResult, transferLiveResult] = await Promise.all([
     Promise.allSettled(
       walkIndices.map((idx) => {
         const leg = route.legs[idx] as RouteLegWalk;
@@ -44,6 +49,9 @@ async function enrichRoute(
     ),
     !isScheduledMode && firstBus
       ? getParadaDetalhes(firstBus.boardStop.cod, false).catch(() => null)
+      : Promise.resolve(null),
+    !isScheduledMode && secondBus
+      ? getParadaDetalhes(secondBus.boardStop.cod, false).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -122,7 +130,94 @@ async function enrichRoute(
     }
   }
 
-  const transferWait = route.transfers * 7;
+  // Dynamic transfer wait & safety buffer (live >= 5 min, schedule >= 8 min, fallback 9 min)
+  let transferWait = 0;
+  let transferWaitSource: 'live' | 'schedule' | 'safe-buffer' | null = null;
+
+  if (route.transfers > 0 && secondBus && secondBusIdx >= 0) {
+    const preTransferMinutes = legs
+      .slice(0, secondBusIdx)
+      .reduce(
+        (sum, l) => sum + (l.type === 'walk' ? l.durationMinutes : l.estimatedMinutes),
+        0
+      );
+    const firstLegWait =
+      liveWaitMinutes !== null
+        ? liveWaitMinutes
+        : scheduledDepartureHHMM
+          ? (() => {
+              const depMin = parseHHMM(scheduledDepartureHHMM);
+              if (depMin === null) return 0;
+              let d = depMin - (baseStartMin + initialWalkMin);
+              if (d < 0) d += 1440;
+              return d <= 15 ? d : 0;
+            })()
+          : 6;
+    const arriveAtTransferMin = baseStartMin + preTransferMinutes + firstLegWait;
+    let foundTransferWait: number | null = null;
+
+    if (!isScheduledMode && transferLiveResult) {
+      const tSgl = normSigla(secondBus.sgl);
+      const tMatches = transferLiveResult.previsoes.filter(
+        (p) => normSigla(p.sgLin) === tSgl
+      );
+      if (tMatches.length > 0) {
+        const minSafeLive = 5;
+        const firstT = tMatches[0];
+        if (firstT.minutes !== null) {
+          const liveDelta = firstT.minutes - (preTransferMinutes + firstLegWait);
+          if (liveDelta >= minSafeLive && liveDelta <= 90) {
+            foundTransferWait = Math.round(liveDelta);
+            transferWaitSource = 'live';
+          }
+        }
+        legs[secondBusIdx] = {
+          ...(legs[secondBusIdx] as RouteLegBus),
+          livePrevText: firstT.prev,
+          liveWaitMinutes: firstT.minutes,
+          departureSource: 'live',
+        };
+      }
+    }
+
+    if (foundTransferWait === null) {
+      const tTimetable = await getLinhaHorarios(secondBus.codLinha).catch(() => null);
+      if (tTimetable && tTimetable.qros.length > 0) {
+        const minSafeSchedule = 8;
+        const nextTDep = findNextScheduleDeparture(
+          tTimetable.qros,
+          arriveAtTransferMin + minSafeSchedule
+        );
+        const nextTMin = nextTDep ? parseHHMM(nextTDep) : null;
+        if (nextTMin !== null) {
+          let delta = nextTMin - arriveAtTransferMin;
+          if (delta < 0) delta += 1440;
+          if (delta <= 90) {
+            foundTransferWait = Math.max(minSafeSchedule, Math.round(delta));
+            transferWaitSource = 'schedule';
+            legs[secondBusIdx] = {
+              ...(legs[secondBusIdx] as RouteLegBus),
+              nextDepartureTime: nextTDep,
+              departureSource: 'schedule',
+            };
+          }
+        }
+      }
+    }
+
+    if (foundTransferWait === null) {
+      foundTransferWait = route.transfers * 9;
+      transferWaitSource = 'safe-buffer';
+    }
+
+    transferWait = foundTransferWait;
+    legs[secondBusIdx] = {
+      ...(legs[secondBusIdx] as RouteLegBus),
+      transferWaitMinutes: transferWait,
+      transferWaitSource,
+    };
+  }
+
   const timing = computeRouteTiming({
     baseStartMin,
     initialWalkMin,
@@ -133,6 +228,13 @@ async function enrichRoute(
     scheduledDepartureHHMM,
   });
 
+  const isMorningOnly =
+    !isScheduledMode &&
+    Boolean(firstBus) &&
+    !matchedLive &&
+    (timing.isNextDay ||
+      (timing.minutesUntilDeparture !== null && timing.minutesUntilDeparture > 120));
+
   return {
     ...route,
     legs,
@@ -140,6 +242,10 @@ async function enrichRoute(
     totalMinutes: timing.totalMinutes,
     estimatedDepartureTime: timing.estimatedDepartureTime,
     estimatedArrivalTime: timing.estimatedArrivalTime,
+    minutesUntilDeparture: timing.minutesUntilDeparture,
+    isMorningOnly,
+    transferWaitMinutes: route.transfers > 0 ? transferWait : null,
+    transferWaitSource,
   };
 }
 

@@ -119,14 +119,20 @@ function buildBusMarkerInnerHtml(
   const label = escapeHtml((fallbackSigla || vehicle.descricao || 'BUS').slice(0, 5));
   const rotation = Number.isFinite(vehicle.direcao) ? vehicle.direcao : 0;
   return `
-    <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
-      <div style="position:absolute;inset:0;transform:rotate(${rotation}deg);display:flex;align-items:flex-start;justify-content:center;pointer-events:none;">
-        <svg width="14" height="10" viewBox="0 0 14 10" style="margin-top:-1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.4));">
-          <path d="M7 0L14 10H0L7 0Z" fill="${color}" stroke="#ffffff" stroke-width="1.2"/>
+    <div style="position:relative;display:flex;align-items:center;justify-content:center;gap:0;filter:drop-shadow(0 3px 8px rgba(0,0,0,0.34));">
+      <div style="position:relative;display:inline-flex;align-items:center;gap:3px;height:26px;padding:0 7px 0 5px;border-radius:9999px;background:${color};border:2px solid #ffffff;color:#ffffff;font-weight:700;font-size:10.5px;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
+          <path d="M8 6v6M16 6v6M2 12h20M4 18V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12"/>
+          <path d="M4 18h16"/>
+          <circle cx="7.5" cy="18.5" r="1.5" fill="currentColor"/>
+          <circle cx="16.5" cy="18.5" r="1.5" fill="currentColor"/>
         </svg>
+        <span>${label}</span>
       </div>
-      <div style="position:relative;min-width:30px;height:30px;padding:0 5px;border-radius:9999px;background:${color};border:2.5px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.32);display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:600;font-size:11px;font-variant-numeric:tabular-nums;line-height:1;">
-        ${label}
+      <div style="position:absolute;inset:-8px;transform:rotate(${rotation}deg);display:flex;align-items:flex-start;justify-content:center;pointer-events:none;">
+        <svg width="10" height="7" viewBox="0 0 10 7" style="margin-top:0;">
+          <path d="M5 0L10 7H0L5 0Z" fill="${color}" stroke="#ffffff" stroke-width="1"/>
+        </svg>
       </div>
     </div>
   `;
@@ -674,11 +680,6 @@ export default function BusMap({
     if (!map) return;
 
     const existing = busMarkersRef.current;
-    if (plannedRoute) {
-      existing.forEach((entry) => entry.marker.remove());
-      existing.clear();
-      return;
-    }
 
     const itColorMap = new Map<number, string>();
     itineraries.forEach((it, idx) => {

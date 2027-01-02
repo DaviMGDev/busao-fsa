@@ -62,6 +62,7 @@ import LandmarkChips from './LandmarkChips';
 import LiveTrackingView from './LiveTrackingView';
 import MobileRoutePicker, { type RecentPlace } from './MobileRoutePicker';
 import SearchBar from './SearchBar';
+import TripGuideView from './TripGuideView';
 import LinesTab from './tabs/LinesTab';
 import RoutesTab from './tabs/RoutesTab';
 import SchedulesTab from './tabs/SchedulesTab';
@@ -219,6 +220,15 @@ export default function BusApp() {
   const [targetStopCod, setTargetStopCod] = useState<number | null>(null);
   const [dropOffAlertEnabled, setDropOffAlertEnabled] = useState(false);
   const alertFiredRef = useRef<number | null>(null);
+
+  // Guided Trip Mode ("Iniciar viagem")
+  const [activeTripRoute, setActiveTripRoute] = useState<PlannedRoute | null>(null);
+  const [tripStepIndex, setTripStepIndex] = useState(0);
+  const [routeLineVehicles, setRouteLineVehicles] = useState<{
+    cod: number;
+    sgl: string;
+    veiculos: LineDetailsResponse['veiculos'];
+  } | null>(null);
 
   // Route Planner state
   const [originText, setOriginText] = useState('');
@@ -1211,6 +1221,40 @@ export default function BusApp() {
     ? plannedRoutes.find((r) => r.id === selectedRouteId) ?? null
     : null;
 
+  // Fetch real live vehicles for the selected route's primary bus line (no fake buses)
+  useEffect(() => {
+    const firstBus = activePlannedRoute?.legs.find((l) => l.type === 'bus');
+    if (!firstBus || activeTripRoute) {
+      if (!activeTripRoute) setRouteLineVehicles(null);
+      return;
+    }
+    let cancelled = false;
+    const loadVehicles = async () => {
+      try {
+        const res = await fetch(
+          `/api/linhas/${firstBus.codLinha}/veiculos?sgl=${encodeURIComponent(firstBus.sgl)}`
+        );
+        if (!res.ok) return;
+        const data: LineVehiclesResponse = await res.json();
+        if (!cancelled) {
+          setRouteLineVehicles({
+            cod: firstBus.codLinha,
+            sgl: firstBus.sgl,
+            veiculos: data.veiculos ?? [],
+          });
+        }
+      } catch {
+        // Silent fallback: keep map without fake buses
+      }
+    };
+    loadVehicles();
+    const id = window.setInterval(loadVehicles, REFRESH_INTERVAL_SEC * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [activePlannedRoute, activeTripRoute]);
+
   const activeLineObj = trackingLine ?? selectedLine;
   const mapStops = activeLineObj && lineDetails ? lineDetails.paradas : nearbyStops;
 
@@ -1285,6 +1329,7 @@ export default function BusApp() {
   // Unified tab handlers (identical 4 tabs across Desktop & Mobile)
   const handleTabClick = (id: AppTab) => {
     setTrackingLine(null);
+    setActiveTripRoute(null);
     setMobileSubView(null);
     if (id === 'rotas') {
       if (!routeOrigin && userLocation) {
@@ -1610,6 +1655,23 @@ export default function BusApp() {
       onOpenLine={openLineByCodeOrSigla}
       onOpenSchedules={openSchedulesByCodeOrSigla}
       onTrackLine={openTrackingByCodeOrSigla}
+      onStartTrip={(route) => {
+        setActiveTripRoute(route);
+        setTripStepIndex(0);
+        setSelectedRouteId(route.id);
+        setTrackingLine(null);
+        setDropOffAlertEnabled(false);
+        const firstBus = route.legs.find((l) => l.type === 'bus');
+        if (firstBus) {
+          fetchLineDetailsFor({
+            cod: firstBus.codLinha,
+            sgl: firstBus.sgl,
+            nom: firstBus.nom,
+          });
+        }
+        setFitNonce((n) => n + 1);
+      }}
+      locatingGps={locatingGps}
       fareId={fareId}
       onFareChange={handleFareChange}
       occupancyReports={occupancyReports}
@@ -1626,6 +1688,45 @@ export default function BusApp() {
       }
     />
   );
+
+  const tripPanel = activeTripRoute ? (
+    <TripGuideView
+      route={activeTripRoute}
+      stepIndex={tripStepIndex}
+      onStepChange={(idx) => {
+        setTripStepIndex(idx);
+        const leg = activeTripRoute.legs[idx];
+        if (leg && leg.type === 'bus') {
+          fetchLineDetailsFor({ cod: leg.codLinha, sgl: leg.sgl, nom: leg.nom });
+        }
+      }}
+      activeLineDetails={lineDetails}
+      loadingLine={loadingLineDetails}
+      dropOffAlertEnabled={dropOffAlertEnabled}
+      onToggleDropOffAlert={(stopCod) => {
+        setTargetStopCod(stopCod);
+        setDropOffAlertEnabled((prev) => {
+          const next = !prev;
+          if (next) {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+              Notification.requestPermission().catch(() => {});
+            }
+            showToast('Alerta de desembarque ativado (≤ 400 m)');
+          } else {
+            showToast('Alerta de desembarque desativado');
+          }
+          return next;
+        });
+      }}
+      onOpenSchedules={openSchedulesForLine}
+      onClose={() => {
+        setActiveTripRoute(null);
+        setDropOffAlertEnabled(false);
+        setFitNonce((n) => n + 1);
+      }}
+      onFocusCoords={(lat, lon, zoom) => triggerFly(lat, lon, zoom ?? 15.8)}
+    />
+  ) : null;
 
   const trackingPanel = trackingLine ? (
     <LiveTrackingView
@@ -1701,9 +1802,23 @@ export default function BusApp() {
           searchCenter={searchCenter}
           userLocation={userLocation}
           itineraries={activeLineObj && lineDetails ? lineDetails.itinerarios : []}
-          vehicles={activeLineObj ? visibleVehicles : []}
-          activeLineSigla={activeLineObj?.sgl ?? null}
-          plannedRoute={activePlannedRoute}
+          vehicles={
+            activeTripRoute
+              ? lineDetails?.veiculos ?? []
+              : activePlannedRoute && routeLineVehicles
+                ? routeLineVehicles.veiculos
+                : activeLineObj
+                  ? visibleVehicles
+                  : []
+          }
+          activeLineSigla={
+            activeTripRoute
+              ? activeTripRoute.legs.find((l) => l.type === 'bus')?.sgl ?? null
+              : activePlannedRoute && routeLineVehicles
+                ? routeLineVehicles.sgl
+                : activeLineObj?.sgl ?? null
+          }
+          plannedRoute={activeTripRoute ?? activePlannedRoute}
           routeOrigin={isRoutesContext ? routeOrigin : null}
           routeDestination={isRoutesContext ? routeDest : null}
           selectedLandmark={
@@ -1951,7 +2066,7 @@ export default function BusApp() {
           <SearchBar {...searchBarProps} />
         </div>
 
-        {!trackingLine && (
+        {!trackingLine && !activeTripRoute && (
           <div
             role="tablist"
             aria-label="Seções do Busão FSA"
@@ -1987,6 +2102,10 @@ export default function BusApp() {
           trackingLine ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {trackingPanel}
+            </div>
+          ) : activeTripRoute ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {tripPanel}
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2124,6 +2243,10 @@ export default function BusApp() {
             mobileSubView === 'tracking' && trackingLine ? (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {trackingPanel}
+              </div>
+            ) : activeTripRoute ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {tripPanel}
               </div>
             ) : (
               <div

@@ -163,6 +163,8 @@ export interface RouteLegBus {
   livePrevText?: string | null;
   nextDepartureTime?: string | null;
   departureSource?: 'live' | 'schedule' | null;
+  transferWaitMinutes?: number | null;
+  transferWaitSource?: 'live' | 'schedule' | 'safe-buffer' | null;
   points: [number, number][]; // [lat, lon]
 }
 
@@ -175,6 +177,10 @@ export interface PlannedRoute {
   totalWalkMeters: number;
   estimatedDepartureTime?: string;
   estimatedArrivalTime?: string;
+  minutesUntilDeparture?: number | null;
+  isMorningOnly?: boolean;
+  transferWaitMinutes?: number | null;
+  transferWaitSource?: 'live' | 'schedule' | 'safe-buffer' | null;
   transferLabel?: string;
   transferPoint?: { lat: number; lon: number; nome: string };
   legs: RouteLeg[];
