@@ -7,6 +7,7 @@ import {
   ArrowUpDown,
   Bus,
   ChevronDown,
+  ChevronRight,
   Clock,
   Crosshair,
   Footprints,
@@ -15,8 +16,18 @@ import {
   Radio,
   X,
 } from 'lucide-react';
-import { FSA_LANDMARKS, ROUTE_COLORS, formatDistance } from '@/lib/fsa-places';
-import { formatLivePrevBadge, formatTransitName } from '@/lib/format-transit';
+import {
+  FSA_CENTER,
+  FSA_LANDMARKS,
+  ROUTE_COLORS,
+  formatDistance,
+  haversineMeters,
+} from '@/lib/fsa-places';
+import {
+  formatLivePrevBadge,
+  formatTransitName,
+  normalizeSearch,
+} from '@/lib/format-transit';
 import {
   type FareId,
   formatBRL,
@@ -79,6 +90,9 @@ export interface RoutesTabProps {
   onOpenSchedules?: (codLinha: number | null, sgl: string) => void;
   onTrackLine?: (codLinha: number | null, sgl: string) => void;
   onBack?: () => void;
+  referenceCenter?: { lat: number; lon: number };
+  recentPlaces?: Array<{ label: string; lat: number; lon: number }>;
+  onQuickDestination?: (place: { label: string; lat: number; lon: number }) => void;
 }
 
 function landmarkToPlace(id: string): SelectedPlace {
@@ -145,6 +159,9 @@ export default function RoutesTab({
   onOpenSchedules,
   onTrackLine,
   onBack,
+  referenceCenter,
+  recentPlaces = [],
+  onQuickDestination,
 }: RoutesTabProps) {
   const [sortMode, setSortMode] = useState<RouteSortMode>('fastest');
   const [expandedRouteId, setExpandedRouteId] = useState<string | null>(null);
@@ -556,22 +573,120 @@ export default function RoutesTab({
         )}
       </div>
 
-      {/* Empty State Presets */}
+      {/* Empty State — 1-Tap Quick Destinations (consistent with Mobile "Uber de ônibus") */}
       {!planningRoute && plannedRoutes.length === 0 && !routeError && (
         <div className="flex flex-col gap-2">
-          <p className="px-0.5 text-xs font-medium app-text-muted">Sugestões rápidas</p>
-          <div className="flex flex-wrap gap-2">
-            {ROUTE_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => onSelectPreset(preset.o, preset.d)}
-                className="min-h-[36px] rounded-xl border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 hover:border-[var(--accent)] cursor-pointer"
-              >
-                {preset.label}
-              </button>
-            ))}
+          <div className="flex items-center justify-between px-0.5">
+            <p className="text-xs font-semibold leading-tight">Ir direto para</p>
+            <span className="text-[11px] app-text-muted">Toque para traçar rota</span>
           </div>
+          {onQuickDestination ? (
+            <ul className="divide-y app-border overflow-hidden rounded-xl border app-card">
+              {(() => {
+                const center = referenceCenter ?? { lat: FSA_CENTER[0], lon: FSA_CENTER[1] };
+                const quickIds = [
+                  'uefs',
+                  'boulevard',
+                  'terminal-central',
+                  'terminal-norte',
+                  'rodoviaria',
+                  'feiraguay',
+                ];
+                const items: Array<{
+                  key: string;
+                  label: string;
+                  lat: number;
+                  lon: number;
+                  isRecent: boolean;
+                  dist: number;
+                }> = [];
+                const seen = new Set<string>();
+                for (const r of recentPlaces.slice(0, 2)) {
+                  const norm = normalizeSearch(r.label);
+                  if (seen.has(norm)) continue;
+                  seen.add(norm);
+                  items.push({
+                    key: `recent-${r.label}`,
+                    label: r.label,
+                    lat: r.lat,
+                    lon: r.lon,
+                    isRecent: true,
+                    dist: haversineMeters(center.lat, center.lon, r.lat, r.lon),
+                  });
+                }
+                for (const id of quickIds) {
+                  const lm = FSA_LANDMARKS.find((item) => item.id === id);
+                  if (!lm) continue;
+                  const norm = normalizeSearch(lm.label);
+                  if (seen.has(norm)) continue;
+                  seen.add(norm);
+                  items.push({
+                    key: `lm-${lm.id}`,
+                    label: lm.label,
+                    lat: lm.lat,
+                    lon: lm.lon,
+                    isRecent: false,
+                    dist: haversineMeters(center.lat, center.lon, lm.lat, lm.lon),
+                  });
+                }
+                return items.slice(0, 6).map((item) => (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onQuickDestination({
+                          label: item.label,
+                          lat: item.lat,
+                          lon: item.lon,
+                        })
+                      }
+                      className="flex min-h-[42px] w-full items-center gap-2.5 px-3 py-2 text-left transition-colors duration-150 app-hover cursor-pointer"
+                    >
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                          item.isRecent ? 'app-subtle app-text-secondary' : 'app-amber-soft'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {item.isRecent ? (
+                          <Clock className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        ) : (
+                          <MapPin className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium leading-snug">{item.label}</p>
+                        <p className="text-[11px] app-text-muted">
+                          {item.isRecent ? 'Destino recente' : 'Feira de Santana'}
+                        </p>
+                      </div>
+                      <span className="font-signage shrink-0 text-xs font-medium app-text-secondary">
+                        {formatDistance(item.dist)}
+                      </span>
+                      <ChevronRight
+                        className="h-4 w-4 shrink-0 app-text-muted"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </li>
+                ));
+              })()}
+            </ul>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {ROUTE_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => onSelectPreset(preset.o, preset.d)}
+                  className="min-h-[36px] rounded-xl border app-border app-card px-3 py-1.5 text-xs font-medium transition-colors duration-150 hover:border-[var(--accent)] cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
           <p className="px-0.5 text-xs app-text-muted">
             Rotas calculadas a partir das paradas oficiais de Feira de Santana. Tempos a bordo são
             estimados.

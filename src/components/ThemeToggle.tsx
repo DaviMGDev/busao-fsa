@@ -7,6 +7,7 @@ export type ResolvedTheme = 'light' | 'dark';
 
 interface ThemeToggleProps {
   onResolvedChange?: (theme: ResolvedTheme) => void;
+  className?: string;
 }
 
 const STORAGE_KEY = 'color-scheme';
@@ -32,7 +33,7 @@ function applyMeta(override: ResolvedTheme | null) {
   }
 }
 
-export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
+export default function ThemeToggle({ onResolvedChange, className }: ThemeToggleProps) {
   const [resolved, setResolved] = useState<ResolvedTheme>('light');
   const [mounted, setMounted] = useState(false);
 
@@ -108,7 +109,10 @@ export default function ThemeToggle({ onResolvedChange }: ThemeToggleProps) {
       onClick={handleToggle}
       aria-label={label}
       title={label}
-      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border app-border app-subtle app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] active:scale-[0.98] md:h-10 md:w-10 cursor-pointer"
+      className={
+        className ??
+        'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border app-border app-subtle app-text-secondary transition-colors duration-150 app-hover hover:text-[var(--text-primary)] active:scale-[0.98] md:h-10 md:w-10 cursor-pointer'
+      }
     >
       {mounted && resolved === 'dark' ? (
         <Sun className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />
