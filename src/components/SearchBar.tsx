@@ -110,9 +110,12 @@ export default function SearchBar({
         title="Busão FSA — Voltar ao centro"
         aria-label="Busão FSA — Voltar ao centro"
       >
-        <span className="flex h-7 w-7 items-center justify-center rounded-md app-accent-bg">
-          <Bus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-        </span>
+        <img
+          src="/icons/icon-192.png"
+          alt=""
+          aria-hidden="true"
+          className="h-7 w-7 rounded-md object-cover shadow-xs"
+        />
         {!compact && (
           <span className="hidden text-sm font-semibold tracking-tight lg:inline">
             Busão FSA

@@ -1872,9 +1872,12 @@ export default function BusApp() {
               aria-label="Busão FSA — Voltar ao início"
               className="pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border app-panel px-2.5 text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg app-accent-bg">
-                <Bus className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-              </span>
+              <img
+                src="/icons/icon-192.png"
+                alt=""
+                aria-hidden="true"
+                className="h-6 w-6 rounded-lg object-cover shadow-xs"
+              />
               <span className="text-xs font-semibold tracking-tight">Busão FSA</span>
             </button>
 
